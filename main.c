@@ -977,7 +977,7 @@ static void MAIN_InterruptPM(unsigned esp, unsigned ss)
         RESETIF();
 
         retval = DPMI_DRVF_SKIPVM; //processed, don't pass to vm.
-        PIC_SendEOIWithIRQ(aui.card_irq); //some BIOS driver doesn't works well if not sending EOI, there's extra check for EOI in DPMI_RMISR_ChainedWrapper
+        PIC_SendSpeficicEOI(aui.card_irq); //some BIOS driver doesn't works well if not sending EOI, there's extra check for EOI in DPMI_RMISR_ChainedWrapper
     }
     _go32_dpmi_set_iret_eax(retval, esp, ss);
 }
