@@ -79,7 +79,7 @@ uint32_t OPL3EMU_PrimaryRead(uint32_t val)
 uint32_t OPL3EMU_PrimaryWriteIndex(uint32_t val)
 {
     OPL3EMU_IndexReg[OPL3EMU_PRIMARY] = OPL3EMU_Chip->WriteAddr(0x388, val);
-    return val;
+    return 0;
 }
 
 uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
@@ -92,7 +92,7 @@ uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
             OPL3EMU_TimerCtrlReg[1] = val;
     }
     OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_PRIMARY], val);
-    return val;
+    return 0;
 }
 
 uint32_t OPL3EMU_SecondaryRead(uint32_t val)
@@ -110,7 +110,7 @@ uint32_t OPL3EMU_SecondaryWriteIndex(uint32_t val)
         OPL3EMU_ADLG_CtrlEnable = 0;
 
     OPL3EMU_IndexReg[OPL3EMU_SECONDARY] = OPL3EMU_Chip->WriteAddr(0x38A, val);
-    return val;
+    return 0;
 }
 
 uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
@@ -118,5 +118,5 @@ uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
     if(/*OPL3EMU_ADLG_CtrlEnable && */(OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLL_REG_INDEX || OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLR_REG_INDEX))
         OPL3EMU_ADLG_Volume[OPL3EMU_IndexReg[OPL3EMU_SECONDARY]-OPL3EMU_ADLG_VOLL_REG_INDEX] = val;
     OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_SECONDARY], val);
-    return val;
+    return 0;
 }

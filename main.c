@@ -119,7 +119,7 @@ static void MAIN_TSR_Interrupt();
     if (out) {                                                          \
       if (fm_aui.card_handler->card_fm_write) {                         \
         fm_aui.card_handler->card_fm_write(&fm_aui, n, (uint8_t)(val & 0xff)); \
-        return val;                                                     \
+        return 0;                                                     \
       }                                                                 \
     } else {                                                            \
       if (fm_aui.card_handler->card_fm_read)                            \
@@ -165,36 +165,36 @@ static uint32_t MAIN_HW_OPL3_38B(uint32_t port, uint32_t val, uint32_t out)
 
 static uint32_t MAIN_DMA(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (VDMA_Write(port, val), val) : (val &=~0xFF, val |= VDMA_Read(port));
+    return out ? (VDMA_Write(port, val), 0) : VDMA_Read(port);
 }
 
 static uint32_t MAIN_SB_MixerAddr(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_Mixer_WriteAddr(port, val), val) : val;
+    return out ? (SBEMU_Mixer_WriteAddr(port, val), 0) : val;
 }
 static uint32_t MAIN_SB_MixerData(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_Mixer_Write(port, val), val) : (val &=~0xFF, val |= SBEMU_Mixer_Read(port));
+    return out ? (SBEMU_Mixer_Write(port, val), 0) : SBEMU_Mixer_Read(port);
 }
 static uint32_t MAIN_SB_DSP_Reset(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_DSP_Reset(port, val), val) : val;
+    return out ? (SBEMU_DSP_Reset(port, val), 0) : val;
 }
 static uint32_t MAIN_SB_DSP_Read(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_Read(port));
+    return out ? 0 : SBEMU_DSP_Read(port);
 }
 static uint32_t MAIN_SB_DSP_Write(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_DSP_Write(port, val), val) : SBEMU_DSP_WriteStatus(port);
+    return out ? (SBEMU_DSP_Write(port, val), 0) : SBEMU_DSP_WriteStatus(port);
 }
 static uint32_t MAIN_SB_DSP_ReadStatus(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_ReadStatus(port));
+    return out ? 0 : (val &=~0xFF, val |= SBEMU_DSP_ReadStatus(port));
 }
 static uint32_t MAIN_SB_DSP_ReadINT16BitACK(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_INT16ACK(port));
+    return out ? 0 : (val &=~0xFF, val |= SBEMU_DSP_INT16ACK(port));
 }
 
 int mpu_state = 0;
@@ -969,14 +969,14 @@ int main(int argc, char* argv[])
 
 static void MAIN_InterruptPM(unsigned esp, unsigned ss)
 {
-    uint32_t retval = DPMI_DRVF_SKIPVM; //if no sound irq here, calling vm handler (bios) will mask out sound card irq.
+    uint32_t retval = 0; //pass down to vm for shared irq.
     if(aui.card_handler->irq_routine && aui.card_handler->irq_routine(&aui)) //check if the irq belong the sound card
     {
         SETIF();
         MAIN_Interrupt();
         RESETIF();
 
-        retval = DPMI_DRVF_SKIPVM;
+        retval = DPMI_DRVF_SKIPVM; //processed, don't pass to vm.
         PIC_SendEOIWithIRQ(aui.card_irq); //some BIOS driver doesn't works well if not sending EOI, there's extra check for EOI in DPMI_RMISR_ChainedWrapper
     }
     _go32_dpmi_set_iret_eax(retval, esp, ss);
@@ -1251,8 +1251,8 @@ static void MAIN_Interrupt()
                 /*if(channels == 2)*/ {int x = la; la = ra; ra = x;}
                 #endif
 
-                int lb = (int)((MAIN_OPLPCM[i]+MAIN_PCM[i]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256); //OPL PCM
-                int rb = (int)((MAIN_OPLPCM[i+1]+MAIN_PCM[i+1]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
+                int lb = (int)((MAIN_OPLPCM[i]+MAIN_OPLPCM[i]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256); //OPL PCM
+                int rb = (int)((MAIN_OPLPCM[i+1]+MAIN_OPLPCM[i+1]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
                 int l = (la*SBEMU_SFX_RATIO + lb*SBEMU_OPL_RATIO) * vol/256;
                 int r = (ra*SBEMU_SFX_RATIO + rb*SBEMU_OPL_RATIO) * vol/256;
                 MAIN_PCM[i] = l;

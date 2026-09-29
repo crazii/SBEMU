@@ -399,6 +399,6 @@ void VMPU_SBMidi_RawWrite(uint8_t value)
 uint32_t VMPU_MPU(uint32_t port, uint32_t val, uint32_t out)
 ////////////////////////////////////////////////////////////
 {
-    return out ? (VMPU_Write(port, val), val) : (val &= ~0xff, val |= VMPU_Read(port));
+    return out ? (VMPU_Write(port, val), 0) : VMPU_Read(port);
 }
 #endif
