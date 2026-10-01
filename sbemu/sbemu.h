@@ -113,7 +113,7 @@ typedef struct //external functions
 {
     void(*StartPlayback)(void);     //start playing real hardware sound - not used.
     void (*RaiseIRQ)(uint8_t);      //raise virtual IRQ - not used (not working)
-    void(*DMA_Write)(int,uint8_t);  //write DMA, (channel, value)
+    int(*DMA_Write)(int,uint8_t);  //write DMA, (channel, value)
     uint32_t (*DMA_Size)(int);      //Get DMA size (channel)
 }SBEMU_EXTFUNS;
 

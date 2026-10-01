@@ -39,13 +39,19 @@ typedef struct
 static const char* DPMI_VENDOR = "VDPMI";
 static SBEMU_FARPTR VDPMI_Entry;
 static SBEMU_FARPTR VDPMI_Stack[VDPMI_STACKCOUNT];
-static volatile uint32_t VDPMIDR_InTrapHandler;
+//nested count for being called from host, used as an index to VDPMI_Stack
+static volatile uint32_t VDPMI_NestedCBCount;
 
 static SBEMU_IODT_LINK VDPMI_IODT_header;
 static SBEMU_IODT_LINK* VDPMI_IODT_Link = &VDPMI_IODT_header;
 static SBEMU_FARPTR VDPMI_OldHandler;
 
 static SBEMU_IOTRAP_HANDLER VDPMI_IOTrapTable[0x10000];
+
+static VDPMI_VDMA_State VDPMI_VDMA_StateCache;
+static VDPMI_VDMA_CB VDPMI_VDMA_Callbacks[8];
+
+static void __attribute__((naked)) DPMI_VDMA_CB_Wrapper();
 
 static uint16_t VDPMI_GetDS()
 {
@@ -132,9 +138,9 @@ static void __attribute__((naked)) VDPMI_TrapHandlerWrapper()
     "lss %1(%%ebx), %%esp \n\t"
     "pushl %%edi \n\t"
     "pushl %%esi \n\t"
-    :"+m"(VDPMIDR_InTrapHandler)
+    :"+m"(VDPMI_NestedCBCount)
     :"m"(VDPMI_Stack)
-    :"memory"
+    :"ebx","esi","edi","memory"
     );
 
     //NOTE: don't use extra C code here because
@@ -144,7 +150,7 @@ static void __attribute__((naked)) VDPMI_TrapHandlerWrapper()
     __asm__ __volatile__(
         "decl %0 \n\t"
         "lss %%ss:(%%esp), %%esp \n\t" 
-        :"+m"(VDPMIDR_InTrapHandler)
+        :"+m"(VDPMI_NestedCBCount)
     ); //restore stack
 
     __asm__ __volatile__(
@@ -200,7 +206,7 @@ static BOOL VDPMI_GetPortTrap(uint16_t port, BOOL* trapped)
     BOOL result = 0;
     __asm__ __volatile__(
     "movl $0x03, %%eax \n\t" //function no.
-    "movzxw %3, %%edx \n\t"   //edx=port
+    //"movzxw %3, %%edx \n\t"   //edx=port
     "lcall *%2 \n\t"
     "jnc 1f \n\t"
     "xorl %%eax, %%eax \n\t"
@@ -209,8 +215,7 @@ static BOOL VDPMI_GetPortTrap(uint16_t port, BOOL* trapped)
     "movl $0x1, %%eax \n\t"
     "2: \n\t"
     :"=a"(result),"=m"(*trapped)
-    :"m"(VDPMI_Entry),"d"(port)
-    :"ecx"
+    :"m"(VDPMI_Entry),"d"(port) //dx=port
     );
     return result;
 }
@@ -269,6 +274,14 @@ BOOL VDPMI_Detect()
         assert(opcodes[0] == 0xB8);
         assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
         //mov eax, imm of DS
+        *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
+
+        //patch DPMI_VDMA_CB_Wrapper
+        opcodes = (uint8_t*)&DPMI_VDMA_CB_Wrapper;
+        //mov ecx, 0x4321ABCD
+        assert(opcodes[0] == 0xB9);
+        assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
+        //mov ecx, imm of DS
         *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
     }
 
@@ -458,4 +471,168 @@ uint32_t VDPMI_GetPhysicalAddr(uint32_t laddr)
     :
     );
     return result ? paddr : 0;
+}
+
+//just like VDPMI_TrapHandler,
+//the DPMI_VDMA_CallCB is used because calling to VDPMI_VDMA_Callbacks
+//have parameters on the stack, but the inline asm using RETF maybe placed before cleaning the stack,
+//and gcc doesn't know we're perform RETF inside DPMI_VDMA_CB_Wrapper.
+//so calls DPMI_VDMA_CallCB without parameters with a clean stack and then perform RETF
+static uint32_t __attribute__((noinline)) DPMI_VDMA_CallCB()
+{
+    uint32_t handle, flags, channel;
+    __asm__ __volatile__(
+    "nop"
+    :"=a"(handle),"=d"(flags),"=S"(channel)
+    );
+    return VDPMI_VDMA_Callbacks[channel](handle, flags, &VDPMI_VDMA_StateCache);
+}
+
+//EAX=handle, EBX=vmhandle (not used), EDX=flags, ESI=channel
+//VDPMI_VDMA_StateCache updated by host.
+static void __attribute__((naked)) DPMI_VDMA_CB_Wrapper()
+{
+    //change ds,es
+    __asm__ __volatile__(
+        "movl $0x4321ABCD, %%ecx\n\t" //will be patched by VDPMI_Detect
+        "mov %%ecx, %%ds \n\t"
+        "mov %%ecx, %%es \n\t"
+        :::"ecx"
+    );
+
+    //switch to local stack from locked pm stack
+    __asm__ __volatile__(
+    "movl %0, %%ecx \n\t"
+    "incl %0 \n\t"
+    "shl $0x3, %%ecx \n\t" //sizeof(SBEMU_FARPTR)
+    "movl %%esp, %%ebx \n\t"
+    "mov %%ss, %%edi \n\t"
+    "lss %1(%%ecx), %%esp \n\t"
+    "pushl %%edi \n\t"
+    "pushl %%ebx \n\t"
+    :"+m"(VDPMI_NestedCBCount)
+    :"m"(VDPMI_Stack)
+    :"ebx","ecx", "edi","memory"
+    );
+
+    uint32_t result = DPMI_VDMA_CallCB();
+
+    __asm__ __volatile__(
+        "decl %0 \n\t"
+        "lss %%ss:(%%esp), %%esp \n\t" 
+        //set CF
+        "cmpl $0x0, %1\n\t"
+        "cmc\n\t"
+        //RETF
+        "lret\n\t"
+        :"+m"(VDPMI_NestedCBCount)
+        :"a"(result)
+    ); //restore stack
+}
+
+uint32_t VDPMI_VDMA_Virtualize(uint32_t channel, VDPMI_VDMA_CB cb)
+{
+    BOOL result = 0;
+    uint32_t handle = 0;
+    __asm__ __volatile__(
+    "movl $0x09, %%eax \n\t" //function no.
+    "lcall *%2 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result),"=d"(handle) //EDX: output 
+    :"m"(VDPMI_Entry),"c"(channel),"b"(&VDPMI_VDMA_StateCache),"d"(DPMI_VDMA_CB_Wrapper) //ECX, EBX, EDX: input
+    :
+    );
+
+    if(result)
+        VDPMI_VDMA_Callbacks[channel] = cb;
+    return result ? handle : 0;
+}
+
+BOOL VDPMI_VDMA_Unvirtualize(uint32_t handle)
+{
+    BOOL result = 0;
+    uint32_t channel = 0;
+    __asm__ __volatile__(
+    "movl $0x0A, %%eax \n\t" //function no.
+    "lcall *%2 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result),"=d"(channel) //EDX: output (channel)
+    :"m"(VDPMI_Entry),"c"(handle) //ECX: input
+    :
+    );
+
+    if(result)
+        VDPMI_VDMA_Callbacks[channel] = NULL;
+    return result;
+}
+
+BOOL VDPMI_VDMA_GetState(uint32_t handle, VDPMI_VDMA_State* s)
+{
+    BOOL result = 0;
+    __asm__ __volatile__(
+    "movl $0x0B, %%eax \n\t" //function no.
+    "lcall *%1 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result)
+    :"m"(VDPMI_Entry),"c"(handle),"d"(s) //ECX, EDX: input
+    :
+    );
+    return result;
+}
+
+BOOL VDPMI_VDMA_SetState(uint32_t handle, const VDPMI_VDMA_State* s)
+{
+    BOOL result = 0;
+    __asm__ __volatile__(
+    "movl $0x0C, %%eax \n\t" //function no.
+    "lcall *%1 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result)
+    :"m"(VDPMI_Entry),"c"(handle),"d"(s) //ECX, EDX: input
+    :
+    );
+    return result;
+}
+
+BOOL VDPMI_VDMA_GetRegionInfo(uint32_t handle, uint32_t* la, uint32_t *pa, uint32_t* size)
+{
+    BOOL result = 0;
+    uint32_t la32 = 0, pa32 = 0, size32 = 0;
+
+    __asm__ __volatile__(
+    "movl $0x0D, %%eax \n\t" //function no.
+    "lcall *%4 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result),"=d"(la32), "=b"(pa32), "=c"(size32) //EDX,EBX,ECX: output
+    :"m"(VDPMI_Entry),"c"(handle) //ECX: input
+    :
+    );
+
+    if(result)
+    {
+        *la = la32;
+        *pa = pa32;
+        *size = size32;
+    }
+    return result;
 }

@@ -95,10 +95,6 @@ static int MAIN_LastSBRate = 0;
 static DPMI_ISR_HANDLE MAIN_IntHandlePM;
 static DPMI_ISR_HANDLE MAIN_IntHandleRM;
 static DPMI_REG MAIN_RMIntREG;
-static uint32_t MAIN_DMA_Addr = 0;
-static uint32_t MAIN_DMA_Size = 0;
-static uint32_t MAIN_DMA_MappedAddr = 0;
-static BOOL     MAIN_DMA_Mapped;
 static uint8_t MAIN_VDPMI_Present = 0;
 
 SBEMU_EXTFUNS MAIN_SbemuExtFun;
@@ -161,11 +157,6 @@ static uint32_t MAIN_HW_OPL3_38A(uint32_t port, uint32_t val, uint32_t out)
 static uint32_t MAIN_HW_OPL3_38B(uint32_t port, uint32_t val, uint32_t out)
 {
   HW_FM_HANDLER(3);
-}
-
-static uint32_t MAIN_DMA(uint32_t port, uint32_t val, uint32_t out)
-{
-    return out ? (VDMA_Write(port, val), 0) : VDMA_Read(port);
 }
 
 static uint32_t MAIN_SB_MixerAddr(uint32_t port, uint32_t val, uint32_t out)
@@ -314,51 +305,6 @@ static SBEMU_IODT MAIN_HW_OPL3IODT[4] =
     0x38B, &MAIN_HW_OPL3_38B
 };
 
-static SBEMU_IODT MAIN_VDMA_IODT[40] =
-{
-    0x00, &MAIN_DMA,
-    0x01, &MAIN_DMA,
-    0x02, &MAIN_DMA,
-    0x03, &MAIN_DMA,
-    0x04, &MAIN_DMA,
-    0x05, &MAIN_DMA,
-    0x06, &MAIN_DMA,
-    0x07, &MAIN_DMA,
-    0x08, &MAIN_DMA,
-    0x09, &MAIN_DMA,
-    0x0A, &MAIN_DMA,
-    0x0B, &MAIN_DMA,
-    0x0C, &MAIN_DMA,
-    0x0D, &MAIN_DMA,
-    0x0E, &MAIN_DMA,
-    0x0F, &MAIN_DMA,
-    0x81, &MAIN_DMA,
-    0x82, &MAIN_DMA,
-    0x83, &MAIN_DMA,
-    0x87, &MAIN_DMA,
-
-    0xC0, &MAIN_DMA,
-    0xC2, &MAIN_DMA,
-    0xC4, &MAIN_DMA,
-    0xC6, &MAIN_DMA,
-    0xC8, &MAIN_DMA,
-    0xCA, &MAIN_DMA,
-    0xCC, &MAIN_DMA,
-    0xCE, &MAIN_DMA,
-    0xD0, &MAIN_DMA,
-    0xD2, &MAIN_DMA,
-    0xD4, &MAIN_DMA,
-    0xD6, &MAIN_DMA,
-    0xD8, &MAIN_DMA,
-    0xDA, &MAIN_DMA,
-    0xDC, &MAIN_DMA,
-    0xDE, &MAIN_DMA,
-    0x89, &MAIN_DMA,
-    0x8A, &MAIN_DMA,
-    0x8B, &MAIN_DMA,
-    0x8F, &MAIN_DMA,
-};
-
 static SBEMU_IODT MAIN_SB_IODT[13] =
 { //MAIN_Options[OPT_ADDR].value will be added at runtime
     0x00, &MAIN_OPL3_388,
@@ -378,7 +324,6 @@ static SBEMU_IODT MAIN_SB_IODT[13] =
 
 SBEMU_IOPT OPL3IOPT;
 SBEMU_IOPT MPUIOPT;
-SBEMU_IOPT MAIN_VDMA_IOPT;
 SBEMU_IOPT MAIN_SB_IOPT;
 
 #define MAIN_SETCMD_INTRL 0x80000000L //hack: internal. used by TSR communication
@@ -875,8 +820,6 @@ int main(int argc, char* argv[])
         MAIN_SB_DSPVersion[MAIN_Options[OPT_TYPE].value],
         MAIN_Options[OPT_FIX_TC].value,
         &MAIN_SbemuExtFun);
-    VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE);
-    VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, TRUE);
     for(int i = 0; i < countof(MAIN_SB_IODT); ++i)
         MAIN_SB_IODT[i].port += MAIN_Options[OPT_ADDR].value;
     SBEMU_IODT* SB_Iodt = MAIN_Options[OPT_OPL].value ? MAIN_SB_IODT : MAIN_SB_IODT+4;
@@ -896,7 +839,6 @@ int main(int argc, char* argv[])
     }
     MAIN_Print_Enabled_Newline(true);
 
-    BOOL InstalledVDMA = VDPMI_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
     BOOL InstalledSB = VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
     BOOL TSR_ISR = FALSE;
@@ -933,14 +875,19 @@ int main(int argc, char* argv[])
         OPL3EMU_Init(aui.freq_card); //aui.freq_card available after AU_setrate
 
     BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_IntHandlePM);
+
+    //vdma available after ISR installed.
+    BOOL InstalledVDMA = VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE) &&
+                            VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, TRUE);
     
     BOOL MAIN_TSRed = TRUE;
-    if(!PM_ISR || !TSR_ISR
-    || !InstalledVDMA || !InstalledSB)
+    if(!PM_ISR || !TSR_ISR || !InstalledSB)
     {
-        if(!InstalledVDMA || !InstalledSB)
+        if(!InstalledSB)
             MAIN_CPrintf(RED, "Error: Failed installing IO port trap for VDPMI.\n");
-        if(InstalledVDMA) VDPMI_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT);
+        if(!InstalledVDMA )
+            MAIN_CPrintf(RED, "Error: Failed virtualize DMA channel for VDPMI.\n");
+
         if(InstalledSB) VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
 
         if(!PM_ISR)
@@ -1035,17 +982,15 @@ static void MAIN_Interrupt()
     BOOL vmpu_active = VMPU_IsActive();
     SETIF();
     BOOL opl_active = MAIN_Options[OPT_OPL].value && !fm_aui.fm && OPL3EMU_IsActive();
-    BOOL digital = SBEMU_HasStarted();
+    int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
+    VDMA_InitIRQ(dma);
+    BOOL digital = SBEMU_HasStarted() && VDMA_IsEnabled(dma);
     BOOL paused = SBEMU_IsPaused(); //need raise interrupt after pause, still need do the timing
     #if MAIN_PCM_RESAMPLE_INTERPOLATION
     if(!digital) MAIN_LastSBRate = 0;
     #endif
     if(digital)
     {
-        int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
-        int32_t DMA_Count = VDMA_GetCounter(dma); //count in bytes
-        uint32_t DMA_Addr = VDMA_GetAddress(dma);
-        int32_t DMA_Index = VDMA_GetIndex(dma);
         uint32_t SB_Bytes = SBEMU_GetSampleBytes();
         uint32_t SB_Pos = SBEMU_GetPos();
         uint32_t SB_Rate = SBEMU_GetSampleRate();
@@ -1060,34 +1005,14 @@ static void MAIN_Interrupt()
         int channels = SBEMU_GetChannels();
         _LOG("sample rate: %d %d\n", SB_Rate, aui.freq_card);
         _LOG("channels: %d, size:%d\n", channels, samplesize);
-        //_LOG("DMA index: %d\n", DMA_Index);
         //_LOG("digital start\n");
         int pos = 0;
         do
         {
-            if(MAIN_DMA_MappedAddr != 0
-             && !(DMA_Addr >= MAIN_DMA_Addr && DMA_Addr+DMA_Index+DMA_Count <= MAIN_DMA_Addr+MAIN_DMA_Size))
-            {
-                _LOG("DMA_ADDR unmap: %x\n", MAIN_DMA_MappedAddr);
-                if(MAIN_DMA_Mapped)
-                    DPMI_UnmappMemory(MAIN_DMA_MappedAddr);
-                MAIN_DMA_MappedAddr = 0;
-                MAIN_DMA_Mapped = FALSE;
-            }
-            if(MAIN_DMA_MappedAddr == 0)
-            {
-                MAIN_DMA_Addr = DMA_Addr&~0xFFF;
-                _LOG("DMA_ADDR map: %x\n", MAIN_DMA_Addr);
-                MAIN_DMA_Size = align(max(DMA_Addr-MAIN_DMA_Addr+DMA_Index+DMA_Count, 64*1024), 4096);
-                if(DMA_Addr < 0x100000)
-                    MAIN_DMA_MappedAddr = MAIN_DMA_Addr;
-                else
-                {
-                    MAIN_DMA_MappedAddr = DPMI_MapMemory(MAIN_DMA_Addr, MAIN_DMA_Size);
-                    MAIN_DMA_Mapped = TRUE;
-                }
-            }
-            //_LOG("DMA_ADDR:%x, %x, %x\n", DMA_Addr, MAIN_DMA_Addr, MAIN_DMA_MappedAddr);
+            int32_t DMA_Count = VDMA_GetCounter(dma); //count in bytes
+            uint32_t DMA_Addr = VDMA_GetAddress(dma);
+            int32_t DMA_Index = VDMA_GetIndex(dma);
+            _LOG("DMA_ADDR:%x index: %d\n", DMA_Addr, DMA_Index);
 
             int count = samples-pos;
             BOOL resample = TRUE; //don't resample if sample rates are close
@@ -1104,15 +1029,15 @@ static void MAIN_Interrupt()
             count = min(count, max(1,(SB_Bytes-SB_Pos)>>(samplesize-1)>>(channels-1))); //max for stereo initial 1 byte. 1/2channel = 0, make it 1
             if(SBEMU_GetBits()<8) //ADPCM 8bit
                 count = max(1, count / (9 / SBEMU_GetBits()));
-            _LOG("samples:%d %d %d, %d %d, %d %d\n", samples, pos+count, count, DMA_Count, DMA_Index, SB_Bytes, SB_Pos);
+            _LOG("samples:%d %d %d, %d %d, %d %d res=%d\n", samples, pos+count, count, DMA_Count, DMA_Index, SB_Bytes, SB_Pos, resample);
             int bytes = count * samplesize * channels;
 
             {
                 int16_t* pcm = resample ? MAIN_PCMResample + channels*MAIN_PCM_RESAMPLE_INTERPOLATION : MAIN_PCM + pos*2;
-                if(MAIN_DMA_MappedAddr == 0 || paused) //map failed?
+                if(DMA_Addr == 0 || paused) //DMA error?
                     memset(pcm, 0, bytes);
                 else
-                    DPMI_LMemcpy(DPMI_PTR2L(pcm), MAIN_DMA_MappedAddr+(DMA_Addr-MAIN_DMA_Addr)+DMA_Index, bytes);
+                    DPMI_LMemcpy(DPMI_PTR2L(pcm), DMA_Addr+DMA_Index, bytes);
                 if(SBEMU_GetBits()<8) //ADPCM  8bit
                     count = SBEMU_DecodeADPCM((uint8_t*)(pcm), bytes);
                 if(samplesize != 2)
@@ -1133,31 +1058,30 @@ static void MAIN_Interrupt()
             if(channels == 1) //should be the last step
                 cv_channels_1_to_n(MAIN_PCM+pos*2, count, 2, 2);
             pos += count;
-            _LOG("samples:%d %d %d\n", count, pos, samples);
+            //_LOG("samples:%d %d %d\n", count, pos, samples);
             if(!paused)
             {
-                RESETIF();
                 //_LOG("DMA counter: %d\n",DMA_Count-bytes);
-                DMA_Index = VDMA_SetIndexCounter(dma, DMA_Index+bytes, DMA_Count-bytes);
-                DMA_Count = VDMA_GetCounter(dma);
-                SETIF();
+                VDMA_SetCounter(dma, DMA_Count-bytes);
             }
             SB_Pos = SBEMU_SetPos(SB_Pos+bytes);
             //_LOG("SB bytes: %d %d\n", SB_Pos, SB_Bytes);
             if(SB_Pos >= SB_Bytes)
             {
-                //_LOG("INT:%d,%d,%d,%d\n",MAIN_SBBytes,SBEMU_GetSampleBytes(),MAIN_DMAIndex,DMA_Count);
+                //_LOG("INT:%d,%d,%d,%d\n",SB_Bytes,SBEMU_GetSampleBytes(),DMA_Index,DMA_Count);
                 //_LOG("SBEMU: Auto: %d\n",SBEMU_GetAuto());
                 if(!SBEMU_GetAuto())
                     SBEMU_Stop();
                 SB_Pos = SBEMU_SetPos(0);
 
                 MAIN_InvokeIRQ(SBEMU_GetIRQ());
-                //NOTE: with vdpmi the irq may not triggered immediately (IF=0 or IRQ with higher priority (0,1) in process),
+
+                #if 1
+                //NOTE: with vdpmi the irq may not triggered immediately (VIF=0 or IRQ with higher priority (e.g.0,1) in process),
                 //should do break here
                 //NOTE: doom (DMX) uses prepending method to fill data "after" transferred data address, this also require no further transfer, wait needed.
                 break;
-                #if 0
+                #else
                 if(SB_Bytes <= 32) //detection routine?
                 {
                     int c = SBEMU_GetDetectionCounter();
@@ -1170,14 +1094,10 @@ static void MAIN_Interrupt()
                 SB_Bytes = SBEMU_GetSampleBytes();
                 SB_Pos = SBEMU_GetPos();
                 SB_Rate = SBEMU_GetSampleRate();
-                //incase IRQ handler re-programs DMA
-                DMA_Index = VDMA_GetIndex(dma);
-                DMA_Count = VDMA_GetCounter(dma);
-                DMA_Addr = VDMA_GetAddress(dma);
                 //_LOG("DMACount: %d, DMAIndex:%d, DMA_Addr:%x\n",DMA_Count, DMA_Index, DMA_Addr);
                 #endif
             }
-        } while((pos < samples) && SBEMU_HasStarted() && VDMA_GetAuto(dma));
+        } while((pos < samples) && SBEMU_HasStarted() && VDMA_IsAuto(dma));
         //_LOG("digital end %d %d\n", samples, pos);
         samples = min(samples, pos);
     }
@@ -1266,8 +1186,8 @@ static void MAIN_Interrupt()
     else if(digital)
         for(int i = 0; i < samples*2; i+=2)
         {
-            int16_t l = MAIN_PCM[i] * voicevol/256 * SBEMU_SFX_RATIO * vol/256;
-            int16_t r = MAIN_PCM[i+1] * voicevol/256 * SBEMU_SFX_RATIO * vol/256;
+            int16_t l = MAIN_PCM[i] * voicevol/256 * 1 * vol/256;
+            int16_t r = MAIN_PCM[i+1] * voicevol/256 * 1 * vol/256;
             #if SBEMU_SWAP_STEREO
             {int x = l; l = r; r = x;}
             #endif
@@ -1585,9 +1505,7 @@ static void MAIN_TSR_Interrupt()
                 _LOG("uninstall opl, dma, sb iotraps\n");
                 if(MAIN_Options[OPT_OPL].value && OPLInstalled) VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
                 if(MAIN_Options[OPT_MPUADDR].value && MAIN_Options[OPT_MPUCOMPORT].value) VDPMI_Uninstall_IOPortTrap(&MPUIOPT);
-                VDPMI_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT);
                 VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
-
 
                 if(MAIN_Options[OPT_OPL].value && !(fm_aui.fm && fm_aui.fm_port == 0x388))
                 {
@@ -1636,7 +1554,6 @@ static void MAIN_TSR_Interrupt()
                 }
 
                 _LOG("install vdma+sb iotraps\n");
-                VDPMI_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
                 VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
             } while(0);
