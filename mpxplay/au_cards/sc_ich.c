@@ -91,7 +91,7 @@ static int ich_irq_cnt = 0;
 #define ICH_BD_IOC        0x8000 //buffer descriptor high word: interrupt on completion (IOC)
 
 #define ICH_DMABUF_MAX_PERIODS  32 // number of entries in the Buffer Descriptor List
-#define ICH_DMABUF_PERIODS   8 // number of "used" entries in the Buffer Descriptor List
+#define ICH_DMABUF_PERIODS   4 // number of "used" entries in the Buffer Descriptor List
 #define ICH_BDL_ENTRY_SIZE (2 * sizeof(uint32_t))  // size of one entry in the Buffer Descriptor List
 #define ICH_DMABUF_ALIGN (ICH_DMABUF_MAX_PERIODS*ICH_BDL_ENTRY_SIZE*2) // 512
 #ifdef SBEMU
