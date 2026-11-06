@@ -10,6 +10,8 @@
 
 BOOL VDPMI_Detect();
 
+//install io potr traps, MUST be done before VDPMI_InstallISR
+
 BOOL VDPMI_Install_IOPortTrap(SBEMU_IODT* inputp iodt, uint16_t count, SBEMU_IOPT* outputp iopt);
 
 BOOL VDPMI_Uninstall_IOPortTrap(SBEMU_IOPT* inputp iopt);
@@ -62,11 +64,21 @@ typedef struct _VDMA_State
 typedef BOOL (*VDPMI_VDMA_CB)(uint32_t vdma_handle, uint32_t flags, VDPMI_VDMA_State* state);
 
 //return VDMA handle, 0 if fails
+//MUST be done after VDPMI_InstallISR
 uint32_t VDPMI_VDMA_Virtualize(uint32_t channel, VDPMI_VDMA_CB cb);
 
 BOOL VDPMI_VDMA_Unvirtualize(uint32_t vdma_handle);
 BOOL VDPMI_VDMA_GetState(uint32_t vdma_handle, VDPMI_VDMA_State* s);
 BOOL VDPMI_VDMA_SetState(uint32_t vdma_handle, const VDPMI_VDMA_State* s);
 BOOL VDPMI_VDMA_GetRegionInfo(uint32_t vdma_handle, uint32_t* la, uint32_t *pa, uint32_t* size);
+
+//allocate small bytes from VDPMI server
+//returns seg:off far address or 0 if failed
+uint32_t VDPMI_AllocRMMemory(uint32_t bytes);
+
+//the return value indicates whether to chain the INT
+typedef BOOL (*VDPMI_RMINT_HOOK)();
+//MUST be done after VDPMI_InstallISR
+BOOL VDPMI_InstallINTHook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg);
 
 #endif //_VDPMI_H_

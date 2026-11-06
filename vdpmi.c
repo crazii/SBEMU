@@ -51,7 +51,13 @@ static SBEMU_IOTRAP_HANDLER VDPMI_IOTrapTable[0x10000];
 static VDPMI_VDMA_State VDPMI_VDMA_StateCache;
 static VDPMI_VDMA_CB VDPMI_VDMA_Callbacks[8];
 
+//far entry (cs:eip) and far reg data
+static SBEMU_FARPTR VDPMI_PrevINTs[256][2];
+//installed int handlers
+static VDPMI_RMINT_HOOK VDPMI_INT_Handlers[256];
+
 static void __attribute__((naked)) DPMI_VDMA_CB_Wrapper();
+static void __attribute__((naked)) DPMI_INT_Wrapper();
 
 static uint16_t VDPMI_GetDS()
 {
@@ -201,7 +207,7 @@ static BOOL VDPMI_Internal_InstallTrap(uint32_t cs, void(*handler)(void))
     return result;
 }
 
-static BOOL VDPMI_GetPortTrap(uint16_t port, BOOL* trapped)
+static BOOL VDPMI_GetPortTrap(uint16_t port, uint8_t* trapped)
 {
     BOOL result = 0;
     __asm__ __volatile__(
@@ -211,7 +217,7 @@ static BOOL VDPMI_GetPortTrap(uint16_t port, BOOL* trapped)
     "jnc 1f \n\t"
     "xorl %%eax, %%eax \n\t"
     "jmp 2f \n\t"
-    "1: movl %%eax, %1 \n\t" //eax=enabled
+    "1: mov %%al, %1 \n\t" //eax=enabled
     "movl $0x1, %%eax \n\t"
     "2: \n\t"
     :"=a"(result),"=m"(*trapped)
@@ -283,6 +289,14 @@ BOOL VDPMI_Detect()
         assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
         //mov ecx, imm of DS
         *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
+
+        //patch DPMI_INT_Wrapper
+        opcodes = (uint8_t*)&DPMI_INT_Wrapper;
+        //mov edx, 0x4321ABCD
+        assert(opcodes[0] == 0xBA);
+        assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
+        //mov edx, imm of DS
+        *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
     }
 
     return result;
@@ -317,7 +331,7 @@ BOOL VDPMI_Install_IOPortTrap(SBEMU_IODT* inputp iodt, uint16_t count, SBEMU_IOP
    
     SBEMU_IODT* Iodt = (SBEMU_IODT*)malloc(sizeof(SBEMU_IODT)*count);
     memcpy(Iodt, iodt, sizeof(SBEMU_IODT)*count);
-    BOOL* states = malloc(sizeof(BOOL)*count);
+    uint8_t* states = (uint8_t*)malloc(sizeof(uint8_t)*count);
 
     SBEMU_IODT_LINK* newlink = (SBEMU_IODT_LINK*)malloc(sizeof(SBEMU_IODT_LINK));
     newlink->iodt = Iodt;
@@ -633,6 +647,125 @@ BOOL VDPMI_VDMA_GetRegionInfo(uint32_t handle, uint32_t* la, uint32_t *pa, uint3
         *la = la32;
         *pa = pa32;
         *size = size32;
+    }
+    return result;
+}
+
+uint32_t VDPMI_AllocRMMemory(uint32_t bytes)
+{
+    uint32_t rm_fa16 = 0;
+
+    __asm__ __volatile__(
+    "movl $0x0E, %%eax \n\t" //function no.
+    "lcall *%1 \n\t"
+    :"=d"(rm_fa16) //EDX: output
+    :"m"(VDPMI_Entry),"c"(bytes) //ECX: input
+    :"eax" //clobber eax, return as error code
+    );
+
+    return rm_fa16;
+}
+
+static uint32_t __attribute__((noinline)) DPMI_CallINT(uint32_t intno)
+{
+    return VDPMI_INT_Handlers[intno]();
+}
+
+//eax=interrupt num
+//ds:esi=dpmi_reg
+static void __attribute__((naked)) DPMI_INT_Wrapper()
+{
+    //change ds,es
+    __asm__ __volatile__(
+        "movl $0x4321ABCD, %%edx\n\t" //will be patched by VDPMI_Detect
+        "mov %%edx, %%ds \n\t"
+        "mov %%edx, %%es \n\t"
+        :::"edx"
+    );
+
+    //switch to local stack from locked pm stack
+    __asm__ __volatile__(
+    "movl %0, %%ecx \n\t"
+    "incl %0 \n\t"
+    "shl $0x3, %%ecx \n\t" //sizeof(SBEMU_FARPTR)
+    "movl %%esp, %%ebx \n\t"
+    "mov %%ss, %%edi \n\t"
+    "lss %1(%%ecx), %%esp \n\t"
+    "pushl %%edi \n\t"
+    "pushl %%ebx \n\t"
+    :"+m"(VDPMI_NestedCBCount)
+    :"m"(VDPMI_Stack)
+    :"ebx","ecx", "edi","memory"
+    );
+
+    uint32_t intno;
+    __asm__ __volatile__(
+    "mov %0, %%ebp"
+    :"=a"(intno)
+    );
+
+    uint32_t result = DPMI_CallINT(intno);
+
+    if(result) //chain previous. the dpmi server will invoke the chain, we just return the previous handler datas
+    {
+        __asm__ __volatile__(
+        "mov %%ebp, %0"
+        :"=a"(intno)
+        );
+
+        //dx:edi
+        uint32_t prev_handler_cs = VDPMI_PrevINTs[intno][0].sel;
+        uint32_t prev_handler_eip = VDPMI_PrevINTs[intno][0].offset32;
+        //bx:esi
+        uint32_t prev_handler_ds = VDPMI_PrevINTs[intno][1].sel;
+        uint32_t prev_handler_esi = VDPMI_PrevINTs[intno][1].offset32;
+        __asm__ __volatile__(
+        "nop"
+        ::"d"(prev_handler_cs), "D"(prev_handler_eip), "b"(prev_handler_ds),"S"(prev_handler_esi)
+        :);
+    }
+
+    __asm__ __volatile__(
+        "decl %0 \n\t"
+        "lss %%ss:(%%esp), %%esp \n\t" 
+        //RETF
+        "lret\n\t"
+        :"+m"(VDPMI_NestedCBCount)
+        :"a"(result)
+    ); //restore stack
+}
+
+BOOL VDPMI_InstallINTHook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg)
+{
+    BOOL result = 0;
+    uint32_t prev_handler_cs = 0;
+    uint32_t prev_handler_eip = 0;
+    uint32_t prev_handler_ds = 0;
+    uint32_t prev_handler_esi = 0;
+
+    __asm__ __volatile__(
+    "movl $0x0F, %%eax \n\t" //function no.
+    "movl %%cs, %%edx\n\t" //DX
+    "movl %%ds, %%ebx\n\t" //BX
+    "lcall *%5 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result),"=d"(prev_handler_cs), "=D"(prev_handler_eip), "=b"(prev_handler_ds), "=S"(prev_handler_esi) //ECX, DX:ESI, BX:EDI: output
+    :"m"(VDPMI_Entry),"c"(intno),"D"(&DPMI_INT_Wrapper),"S"(preg) //ECX, DX:EDI, BX:ESI: input
+    :
+    );
+
+    if(result)
+    {
+        VDPMI_INT_Handlers[intno] = rmint_handler;
+        //save previous handler for chaining
+        VDPMI_PrevINTs[intno][0].sel = prev_handler_cs;
+        VDPMI_PrevINTs[intno][0].offset32 = prev_handler_eip;
+        VDPMI_PrevINTs[intno][1].sel = prev_handler_ds;
+        VDPMI_PrevINTs[intno][1].offset32 = prev_handler_esi;
     }
     return result;
 }

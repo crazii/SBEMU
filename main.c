@@ -108,7 +108,7 @@ static uint32_t MAIN_TSR_INT_FNO = MAIN_TSR_INTSTART_ID;
 static uint32_t MAIN_ISR_DOSID;
 static const char MAIN_ISR_DOSID_String[] = "Crazii  SBEMU   Sound Blaster emulation on AC97"; //8:8:asciiz
 static void MAIN_TSR_InstallationCheck();
-static void MAIN_TSR_Interrupt();
+static BOOL MAIN_TSR_Interrupt();
 
 #define HW_FM_HANDLER(n) do {\
   if (fm_aui.fm) {                                                      \
@@ -841,25 +841,6 @@ int main(int argc, char* argv[])
 
     BOOL InstalledSB = VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
-    BOOL TSR_ISR = FALSE;
-    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
-    {
-        DPMI_REG r = {0};
-        r.h.ah = i;
-        //DBG_DumpREG(&r);
-        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-        if(r.h.al != 0) //find free multiplex number
-            continue;
-        MAIN_TSR_INT_FNO = i;
-        TSR_ISR = DPMI_InstallRealModeISR(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG, &MAIN_TSRIntHandle, FALSE) == 0;
-        if(!TSR_ISR)
-            break;
-        MAIN_ISR_DOSID = DPMI_HighMalloc((sizeof(MAIN_ISR_DOSID_String)+15)>>4, TRUE);
-        //printf("DOSID:%x\n", DPMI_SEGOFF2L(MAIN_ISR_DOSID,0));
-        DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID,0), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
-        break;
-    }
-
     _LOG("sound card IRQ: %d\n", aui.card_irq);
     uint32_t ori_irqmask = PIC_GetIRQMask();
     PIC_MaskIRQ(aui.card_irq);
@@ -875,6 +856,25 @@ int main(int argc, char* argv[])
         OPL3EMU_Init(aui.freq_card); //aui.freq_card available after AU_setrate
 
     BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_IntHandlePM);
+
+    BOOL TSR_ISR = FALSE;
+    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
+    {
+        DPMI_REG r = {0};
+        r.h.ah = i;
+        //DBG_DumpREG(&r);
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        if(r.h.al != 0) //find free multiplex number
+            continue;
+        MAIN_TSR_INT_FNO = i;
+        TSR_ISR = VDPMI_InstallINTHook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
+        if(!TSR_ISR)
+            break;
+        MAIN_ISR_DOSID = VDPMI_AllocRMMemory((sizeof(MAIN_ISR_DOSID_String)+15)>>4);
+        //printf("DOSID:%x\n", MAIN_ISR_DOSID);
+        DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID>>16,MAIN_ISR_DOSID&0xFFFF), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
+        break;
+    }
 
     //vdma available after ISR installed.
     BOOL InstalledVDMA = VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE) &&
@@ -1333,14 +1333,11 @@ void MAIN_TSR_InstallationCheck()
     }
 }
 
-static void MAIN_TSR_Interrupt()
+static BOOL MAIN_TSR_Interrupt()
 {
     if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
     {
-        //DBG_Log("chain %x ",MAIN_TSRREG.d.eax);
-        //DBG_DumpREG(&MAIN_TSRREG);
-        DPMI_CallRealModeOldISR(&MAIN_TSRIntHandle, &MAIN_TSRREG);
-        return;
+        return TRUE; //chain
     }
     //DBG_Log("call tsr\n");
     switch(MAIN_TSRREG.h.al)
@@ -1350,13 +1347,13 @@ static void MAIN_TSR_Interrupt()
             MAIN_TSRREG.w.cx = 0x0100; //bcd version
             MAIN_TSRREG.w.dx = (MAIN_ISR_DOSID&0xFFFF); //a real mode string buffer of identification: segment
             MAIN_TSRREG.w.di = 0; //offset
-        return;
+        return FALSE;
         case 0x01: //query
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return;
+                return TRUE;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
             //convert string to linear addr, for the SBEMU client to access
@@ -1373,13 +1370,13 @@ static void MAIN_TSR_Interrupt()
                     MAIN_Options[i].value = (uintptr_t)DPMI_L2PTR(MAIN_Options[i].value);
             }
         }
-        return;
+        return FALSE;
         case 0x02: //set
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return;
+                return TRUE;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
 
@@ -1562,6 +1559,7 @@ static void MAIN_TSR_Interrupt()
             for(int i = 0; i < countof(MAIN_Options); ++i)
                 MAIN_Options[i].setcmd &= ~MAIN_SETCMD_CHGD;
         }
-        return;
+        return FALSE;
     }
+    return FALSE;
 }

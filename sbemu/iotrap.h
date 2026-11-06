@@ -19,7 +19,7 @@ typedef struct SBEMU_IOPorTrap
 typedef struct SBEMU_IODT_LINK
 {
     SBEMU_IODT* iodt; //owner
-    BOOL* states; //owner
+    uint8_t* states; //owner
     int count;
     struct SBEMU_IODT_LINK* prev; //observer
     struct SBEMU_IODT_LINK* next; //observer

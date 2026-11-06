@@ -244,63 +244,16 @@ switch_back:
 BOOL DPMI_TSR()
 {
     __djgpp_exception_toggle();
-#if DPMI_USE_XMS_HEAP
-    //free all old app memory
-    for(int i = 1; __djgpp_memory_handle_list[i].address; ++i)
-    {
-        __djgpp_sbrk_handle* h = &__djgpp_memory_handle_list[i];
-        _LOG("memory: %08lx, %08lx\n", h->address, __djgpp_base_address_old);
-        //if large block malloced after InitTSR (_CRT0_FLAG_NONMOVE_SBRK), it will apear here. don't free them
-        if(h->address == __djgpp_base_address_old)
-        {
-            _LOG("Free memory: %d\n", h->address, __djgpp_memory_handle_size[i]);
-            __dpmi_free_memory((unsigned)h->handle);
-            h->handle = 0;
-            h->address = 0;
-        }
-    }
-    _LOG("Free stub memory %08lx, addr: %08lx size: %08lx\n", __djgpp_memory_handle_list[0].handle, __djgpp_memory_handle_list[0].address, __djgpp_memory_handle_size[0]);
-    __dpmi_free_memory((unsigned)__djgpp_memory_handle_list[0].handle); //free stub memory
-    __djgpp_memory_handle_list[0].handle = 0;
-    __djgpp_memory_handle_list[0].address = 0;
 
-    __dpmi_free_ldt_descriptor(ProgramOldCS);
-    __dpmi_free_ldt_descriptor(ProgramOldDS);
-    __dpmi_free_ldt_descriptor(__djgpp_ds_alias_old);
-
-    ProgramOldCS = 0;
-    ProgramOldDS = 0;
-    __djgpp_ds_alias_old = 0;
-
-    __dpmi_meminfo mem;
-    mem.address = __djgpp_base_address;
-    mem.size = ProgramSize;
-    if( __dpmi_lock_linear_region(&mem) != 0)
-        return FALSE;
-#endif
-
-    DPMI_REG r = {0};
-
-    //free env seg
-    uint16_t env = DPMI_LoadW(_go32_info_block.linear_address_of_original_psp+0x2C);
-    r.w.ax = 0x4900;
-    r.w.es = env;
-    DPMI_CallRealModeINT(0x21, &r);
-    DPMI_StoreW(_go32_info_block.linear_address_of_original_psp+0x2C, 0);
-
-    _LOG("Transfer buffer: %08lx, PSP: %08lx, transfer buffer size: %08lx\n", _go32_info_block.linear_address_of_transfer_buffer,
-        _go32_info_block.linear_address_of_original_psp, _go32_info_block.size_of_transfer_buffer);
-        
-    r.w.dx = (uint16_t)((_go32_info_block.linear_address_of_transfer_buffer
-        - _go32_info_block.linear_address_of_original_psp
-        + _go32_info_block.size_of_transfer_buffer) >> 4);
-
-    //will be totally free psp on TSR in the future (and support unloading),
-    //for now just leave it.
-    r.w.dx= 0;
-    _LOG("TSR size: %d\n", r.w.dx<<4);
-    r.w.ax = 0x3100;
-    return DPMI_CallRealModeINT(0x21, &r) == 0; //won't return on success
+    //this is a DPMI v0.9 hack to leave no rm memory,
+    //although it calls v1.0 function.
+    __asm__ __volatile__(
+        "mov $0, %%edx\n\t"
+        "mov $0x0C01, %%eax\n\t"
+        "int $0x31\n\t"
+        :::"eax","edx"
+    );
+    return FALSE;
 }
 
 #endif//__DJ2__

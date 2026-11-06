@@ -93,7 +93,6 @@ SBEMU_SRC := sbemu/dbopl.cpp \
 	     sbemu/iotrap.c \
 	     sbemu/vdma.c \
 	     sbemu/serial.c \
-	     sbemu/dpmi/xms.c \
 	     sbemu/dpmi/dpmi.c \
 	     sbemu/dpmi/dbgutil.c \
 	     sbemu/dpmi/dpmi_dj2.c \

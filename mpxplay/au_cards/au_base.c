@@ -253,7 +253,7 @@ static int pds_xms_init(void)
     return 1;
 }
 
-unsigned short pds_xms_alloc(unsigned short sizeKB, unsigned long* addr)
+unsigned short pds_xms_alloc3(unsigned long sizeKB, unsigned long* addr)
 {
     __dpmi_regs r;
     unsigned short handle = 0;
@@ -262,8 +262,8 @@ unsigned short pds_xms_alloc(unsigned short sizeKB, unsigned long* addr)
     if(sizeKB == 0 || !pds_xms_init())
         return handle;
     r = pds_xms_regs;
-    r.h.ah = 0x09;      //alloc XMS
-    r.x.dx = sizeKB;    //size in kb
+    r.h.ah = 0x89;      //alloc XMS
+    r.d.edx = sizeKB;    //size in kb
     __dpmi_simulate_real_mode_procedure_retf(&r);
     if (r.x.ax != 0x1)
         return handle;
@@ -303,12 +303,135 @@ int pds_xms_free(unsigned short handle)
     return r.x.ax == 1;
 }
 
+int pds_xms_query3(unsigned long* largest, unsigned long* totalfree, unsigned long* highestaddr)
+{
+    if(!pds_xms_init())
+        return 0;
+    __dpmi_regs r = pds_xms_regs;
+    r.h.ah = 0x88; //query
+    __dpmi_simulate_real_mode_procedure_retf(&r);
+    if(r.h.bl != 0)
+    {
+        //printf("xms qeury 3.0 failed.\n");
+        return 0;
+    }
 
-int pds_dpmi_xms_allocmem(xmsmem_t * mem,unsigned int size)
+    *largest = r.d.eax;
+    *totalfree = r.d.edx;
+    if(r.d.ecx == 0x10000) //HIMEM.SYS for DOS7+
+        r.d.ecx = 0xFFFFFFFF;
+    *highestaddr = r.d.ecx;
+    return 0;
+}
+
+
+int pds_xms_realloc3(unsigned short handle, unsigned long newkb, unsigned long* addr)
+{
+    if(handle == 0)
+        return 0;
+
+    if(!pds_xms_init())
+        return 0;
+
+    __dpmi_regs r = pds_xms_regs;
+    r.h.ah = 0x0D;    //unlock first
+    r.x.dx = handle;
+    __dpmi_simulate_real_mode_procedure_retf(&r);
+    if(!(r.x.ax == 1))
+        return 0;
+
+    r = pds_xms_regs;
+    r.h.ah = 0x8F;
+    r.x.dx = handle;
+    r.d.ebx = newkb;
+    __dpmi_simulate_real_mode_procedure_retf(&r);
+
+    r = pds_xms_regs; //relock
+    r.x.dx = handle;
+    r.h.ah = 0x0C;
+    __dpmi_simulate_real_mode_procedure_retf(&r);
+    assert(r.x.ax == 1);
+    if(r.x.ax != 1)
+    {
+        *addr = 0;
+        return 0;
+    }
+    else
+        *addr = ((unsigned long)r.x.dx << 16L) | (unsigned long)r.x.bx;
+    return 1;
+}
+
+unsigned short pds_xms_alloc_high(unsigned long kb, unsigned long* paddr)
+{
+    const int TRYCOUNT = 64;
+    unsigned short handles[TRYCOUNT];
+    unsigned long addrs[TRYCOUNT];
+    unsigned long sizes[TRYCOUNT];
+
+    for(int i = 0; i < TRYCOUNT; ++i)
+        handles[i] = 0;
+ 
+    //allocate all xms memory blocks and check the address later
+    for(int i = 0; i < TRYCOUNT; ++i)
+    {
+        uint32_t largest = 0, total, addr, dummy;
+        pds_xms_query3(&largest, &total, &dummy);
+        //printf("largest %dKB\n", largest);
+        if(largest < kb)
+            break;
+        handles[i] = pds_xms_alloc3(largest, &addr);
+        if(handles[i] == 0) //out of handle?
+            break;
+        addrs[i] = addr;
+        sizes[i] = largest;
+        //printf("h=%x p=%x sz=%d\n", handles[i], addrs[i], sizes[i]);
+    }
+
+    //find the largest address
+    int valid = -1;
+    uint32_t valid_addr = 0;
+    for(int i = 0; i < TRYCOUNT; ++i)
+    {
+        if(handles[i] == 0) //ends
+            break;
+        
+        assert(sizes[i] >= kb);
+        if(addrs[i] + (sizes[i]-kb)*1024UL >= valid_addr)
+        {
+            valid_addr = addrs[i] + (sizes[i]-kb)*1024UL;
+            valid = i;
+        }
+    }
+
+    //re-alloc the largest to smaller and then alloc the target
+    unsigned short handle = 0;
+    unsigned long  addr = 0;
+    if(valid != -1)
+    {
+        unsigned long  realloc_addr = 0;
+        int result = pds_xms_realloc3(handles[valid], (sizes[valid]-kb), &realloc_addr);
+        assert(result); (void)(result);
+        if(realloc_addr == addrs[valid])
+            handle = pds_xms_alloc3(kb, &addr);
+    }
+
+    //free all
+    for(int i = 0; i < TRYCOUNT; ++i)
+    {
+        if(handles[i] == 0) //ends
+            break;
+        int result = pds_xms_free(handles[i]);
+        assert(result); (void)(result);
+    }
+    *paddr = addr;
+    return handle;
+}
+
+int pds_dpmi_xms_allocmem(xmsmem_t* mem, unsigned int size)
 {
     unsigned long addr;
     size = ((size+0xFFF)&~0xFFF) + 4096; //align to 4K
-    if( (mem->xms=pds_xms_alloc(size/1024, &addr)) )
+    if( (mem->xms=pds_xms_alloc_high(size/1024, &addr)) )
     {
         addr = ((addr+0xFFF)&~0xFFF);
 
