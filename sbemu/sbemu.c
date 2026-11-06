@@ -502,6 +502,8 @@ void SBEMU_DSP_Write(uint16_t port, uint8_t value)
             SBEMU_Started = FALSE; //raise irq may cause games reprogramming SB, stop before raising irq
             SBEMU_ExtFuns->RaiseIRQ(SBEMU_GetIRQ());
         }
+        else
+            SBEMU_ExtFuns->StartPlayback();
     }
     if(!SBEMU_Started && OldStarted)
         _LOG("SB stopped.\n");

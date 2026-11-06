@@ -79,6 +79,6 @@ uint32_t VDPMI_AllocRMMemory(uint32_t bytes);
 //the return value indicates whether to chain the INT
 typedef BOOL (*VDPMI_RMINT_HOOK)();
 //MUST be done after VDPMI_InstallISR
-BOOL VDPMI_InstallINTHook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg);
+BOOL VDPMI_Install_RMINT_Hook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg);
 
 #endif //_VDPMI_H_

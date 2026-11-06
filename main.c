@@ -81,6 +81,9 @@ static void* VMPU_Mem; //pre-alloc mem. this works because free() does not retur
 static mpxplay_audioout_info_s aui = {0};
 static mpxplay_audioout_info_s fm_aui = {0};
 static mpxplay_audioout_info_s mpu401_aui = {0};
+static BOOL aui_started;
+static const uint32_t AUI_STOP_DELAY = 64;
+static uint32_t aui_stop_delay;
 
 #define MAIN_PCM_SAMPLESIZE 16384
 
@@ -93,7 +96,6 @@ static int MAIN_LastSBRate = 0;
 #endif
 
 static DPMI_ISR_HANDLE MAIN_IntHandlePM;
-static DPMI_ISR_HANDLE MAIN_IntHandleRM;
 static DPMI_REG MAIN_RMIntREG;
 static uint8_t MAIN_VDPMI_Present = 0;
 
@@ -440,6 +442,17 @@ static void MAIN_InvokeIRQ(uint8_t irq) //generate virtual IRQ
     VDPMI_RaiseIRQ(irq);
 }
 
+static void MAIN_SoundStart() //start sound callback. sound auto stops so there's no stop cb.
+{
+    if(!aui_started)
+    {
+        AU_prestart(&aui);
+        AU_start(&aui);
+        aui_started = TRUE;
+        aui_stop_delay = 0;
+    }
+}
+
 static void MAIN_SetBlasterEnv(struct MAIN_OPT* opt) //alter BLASTER env.
 {
     char buf[256];
@@ -774,7 +787,7 @@ int main(int argc, char* argv[])
 
             const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
             char fullpath[_MAX_PATH];
-            if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf) ) )
+            if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf), &MAIN_SoundStart) )
             {
                 MAIN_CPrintf(LIGHTGRAY, "MPU voices: %d, SoundFont: ", MAIN_Options[OPT_VMPU_VOICES].value);
                 MAIN_CPrintf(LIGHTBLUE, "%s\n", fullpath);
@@ -809,7 +822,7 @@ int main(int argc, char* argv[])
         MAIN_Print_Enabled_Newline(true);
     }
 
-    MAIN_SbemuExtFun.StartPlayback = NULL; //not used
+    MAIN_SbemuExtFun.StartPlayback = &MAIN_SoundStart;
     MAIN_SbemuExtFun.RaiseIRQ = &MAIN_InvokeIRQ;
     MAIN_SbemuExtFun.DMA_Size = &VDMA_GetCounter;
     MAIN_SbemuExtFun.DMA_Write = &VDMA_WriteData;
@@ -853,7 +866,7 @@ int main(int argc, char* argv[])
     //set volume
     AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
     if(MAIN_Options[OPT_OPL].value)
-        OPL3EMU_Init(aui.freq_card); //aui.freq_card available after AU_setrate
+        OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart); //aui.freq_card available after AU_setrate
 
     BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_IntHandlePM);
 
@@ -867,7 +880,7 @@ int main(int argc, char* argv[])
         if(r.h.al != 0) //find free multiplex number
             continue;
         MAIN_TSR_INT_FNO = i;
-        TSR_ISR = VDPMI_InstallINTHook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
+        TSR_ISR = VDPMI_Install_RMINT_Hook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
         if(!TSR_ISR)
             break;
         MAIN_ISR_DOSID = VDPMI_AllocRMMemory((sizeof(MAIN_ISR_DOSID_String)+15)>>4);
@@ -903,8 +916,6 @@ int main(int argc, char* argv[])
     }
 
     PIC_UnmaskIRQ(aui.card_irq);
-    AU_prestart(&aui);
-    AU_start(&aui);
 
     if(!(MAIN_TSRed=DPMI_TSR()))
     {
@@ -1117,6 +1128,11 @@ static void MAIN_Interrupt()
     {
         _LOG("muted\n");
         memset(MAIN_PCM, 0, samples*sizeof(int16_t)*2); //output muted samples.
+        if(aui_started && ++aui_stop_delay > AUI_STOP_DELAY) //just wait for the remaining feeded buffer being played completely. may also avoid on/off pingpong
+        {
+            AU_stop(&aui);
+            aui_started = FALSE;
+        }
     }
 
     if(opl_active && !vmpu_active) //NOTE: skip OPL if MPU is active
@@ -1450,9 +1466,8 @@ static BOOL MAIN_TSR_Interrupt()
                 mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
                 AU_setrate(&aui, &adi);
                 if(OPT_CHANGED(OPT_RATE))
-                    OPL3EMU_Init(aui.freq_card);
-                AU_prestart(&aui); //setsamplerate/reset will do stop
-                AU_start(&aui);
+                    OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart);
+                aui_started = FALSE;
             }
             if(OPT_CHANGED(OPT_VOL))
             {
@@ -1523,7 +1538,7 @@ static BOOL MAIN_TSR_Interrupt()
 
                         uint32_t size = DPMI_LoadD(MAIN_Options[OPT_VMPU_SFBUF].value);
                         if(!VMPU_Reset(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, 
-                            (const char*)MAIN_Options[OPT_VMPU_SF].value, MAIN_Options[OPT_VMPU_SFBUF].value+sizeof(size), size) )
+                            (const char*)MAIN_Options[OPT_VMPU_SF].value, MAIN_Options[OPT_VMPU_SFBUF].value+sizeof(size), size, &MAIN_SoundStart))
                         {
                             MAIN_CPrintf(YELLOW, "VMPU warning: setup failed with SF: %s, functions disabled.\n", (const char*)MAIN_Options[OPT_VMPU_SF].value);
                         }

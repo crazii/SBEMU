@@ -43,6 +43,7 @@ static const unsigned char gs_reset[11] = {0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0
 static char loaded_sf2[512];
 static tsf *tsfrenderer;
 static int VMPU_base;
+static void(*VMPU_StartEvent)(void);
 
 static void VMPU_Process_Messages(void)
 {
@@ -259,6 +260,9 @@ static void VMPU_Write(uint16_t port, uint8_t value)
             }
         }
     }
+
+    if(VMPU_IsActive())
+        VMPU_StartEvent();
     return;
 }
 
@@ -295,13 +299,14 @@ static tsf* tsf_load_linear_memory(uint32_t linear_mem, int size)
 	return tsf_load(&stream);
 }
 
-BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2)
+BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2, void(*StartPlayback)(void))
 {
     VMPU_base = 0x330;
     if (*voices < 32)
         *voices = 32;
     if (*voices > 256)
         *voices = 256;
+    VMPU_StartEvent = StartPlayback;
     
     tsfrenderer = tsf_load_filename(sf2);
 
@@ -328,13 +333,14 @@ BOOL VMPU_Init(int baseaddr, int* voices, int freq, const char* sf2)
     }
 }
 
-BOOL VMPU_Reset(int baseaddr, int* voices, int freq, const char* sf2, uint32_t sf2_linear_mem, int bytes)
+BOOL VMPU_Reset(int baseaddr, int* voices, int freq, const char* sf2, uint32_t sf2_linear_mem, int bytes, void(*StartPlayback)(void))
 {
     VMPU_base = 0x330;
     if (*voices < 32)
         *voices = 32;
     if (*voices > 256)
         *voices = 256;
+    VMPU_StartEvent = StartPlayback;
 
     if(tsfrenderer && stricmp(loaded_sf2, sf2) != 0)
     {

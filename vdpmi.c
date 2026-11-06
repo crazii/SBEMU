@@ -735,7 +735,7 @@ static void __attribute__((naked)) DPMI_INT_Wrapper()
     ); //restore stack
 }
 
-BOOL VDPMI_InstallINTHook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg)
+BOOL VDPMI_Install_RMINT_Hook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg)
 {
     BOOL result = 0;
     uint32_t prev_handler_cs = 0;
