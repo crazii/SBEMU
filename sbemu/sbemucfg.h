@@ -37,7 +37,7 @@
 
 //static volume balancing (because DBOPL volume is lower than real HW, even with SBEMU_OPL_VOLUME_AMPLICATION=1)
 #define SBEMU_LINEAR_MIX_FRACTION 16
-#define SBEMU_LINEAR_MIX_SFX_RATIO 4
+#define SBEMU_LINEAR_MIX_SFX_RATIO 8
 
 #define SBEMU_SFX_RATIO SBEMU_LINEAR_MIX_SFX_RATIO/SBEMU_LINEAR_MIX_FRACTION //don't use () for int math, careful on use
 #define SBEMU_OPL_RATIO (SBEMU_LINEAR_MIX_FRACTION-SBEMU_LINEAR_MIX_SFX_RATIO)/SBEMU_LINEAR_MIX_FRACTION //don't use () for int math, careful on use
