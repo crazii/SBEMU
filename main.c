@@ -1036,7 +1036,7 @@ int main(int argc, char* argv[])
         for(int i = 0; i < 3; i++) {
             MAIN_DISNEY_IODT[i].handler = (void*)VDISNEY_IOHandler;
         }
-        VDISNEY_Init(aui.freq_card);
+        VDISNEY_Init(aui.freq_card, &MAIN_SoundStart);
         DisneyInstalled = VDPMI_Install_IOPortTrap(MAIN_DISNEY_IODT, 3, &MAIN_DISNEY_IOPT);
         printf("Disney Sound Source emulation (LPT1 0x378): ");
         MAIN_Print_Enabled_Newline(DisneyInstalled);

@@ -15,6 +15,7 @@
 
 #include "platform.h"
 #include "vdisney.h"
+#include "iotrap.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -81,6 +82,8 @@ static struct {
     int           running;
 
     int           output_freq;
+
+    void        (*start_playback)(void);
 } vds;
 
 // ---------------------------------------------------------------------------
@@ -94,11 +97,12 @@ static inline int16_t u8_to_s16(uint8_t v)
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
-void VDISNEY_Init(int output_freq)
+void VDISNEY_Init(int output_freq, void(*start_playback)(void))
 {
     memset(&vds, 0, sizeof(vds));
     vds.output_freq = output_freq;
     vds.rate_est    = 7000;   // Default Disney FIFO clock
+    vds.start_playback = start_playback;
     vds.initialized = 1;
 }
 
@@ -109,7 +113,7 @@ void VDISNEY_Shutdown(void)
 
 int VDISNEY_IsActive(void)
 {
-    return vds.initialized;
+    return vds.initialized && vds.running;
 }
 
 // ---------------------------------------------------------------------------
@@ -117,12 +121,13 @@ int VDISNEY_IsActive(void)
 // ---------------------------------------------------------------------------
 uint32_t VDISNEY_IOHandler(uint32_t port, uint32_t val, uint32_t out)
 {
-    if(!vds.initialized) return val;
+    if(!vds.initialized) return IOTRAP_CHAIN_PREVIOUS;
 
     int offset = (int)(port - VDISNEY_BASE);
 
     if(out)
     {
+        int running = vds.running;
         switch(offset)
         {
             case 0: // 0x378 — DAC sample byte (mono / leader channel)
@@ -158,6 +163,9 @@ uint32_t VDISNEY_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                 break;
             }
         }
+        if(!running && vds.running && vds.start_playback)
+            vds.start_playback();
+        return 0;
     }
     else
     {
@@ -182,8 +190,8 @@ uint32_t VDISNEY_IOHandler(uint32_t port, uint32_t val, uint32_t out)
 
             case 2: return vds.control;
         }
+        return val;
     }
-    return val;
 }
 
 // ---------------------------------------------------------------------------

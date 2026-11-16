@@ -23,7 +23,7 @@
 
 // Initialize Disney emulation.
 // output_freq: PCM rate of the card (e.g. 44100 or 22050).
-void VDISNEY_Init(int output_freq);
+void VDISNEY_Init(int output_freq, void(*start_playback)(void));
 
 // Shut down and free resources.
 void VDISNEY_Shutdown(void);
