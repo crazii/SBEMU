@@ -102,7 +102,7 @@ static int VDPMI_GetVendorEntry()
 }
 
 #define DPMI_TRAPF_OUT  0x01
-#define VDPMI_UNHANDLED 0x80000000
+
 static uint32_t __attribute__((noinline)) VDPMI_TrapHandler()
 {
     uint32_t port, trapflags, outval;
@@ -119,7 +119,7 @@ static uint32_t __attribute__((noinline)) VDPMI_TrapHandler()
             return VDPMI_IOTrapTable[port](port, outval&0xFF, trapflags&DPMI_TRAPF_OUT);
         }
     }
-    return VDPMI_UNHANDLED;
+    return IOTRAP_CHAIN_PREVIOUS;
 }
 
 static void __attribute__((naked)) VDPMI_TrapHandlerWrapper()
@@ -160,7 +160,7 @@ static void __attribute__((naked)) VDPMI_TrapHandlerWrapper()
     ); //restore stack
 
     __asm__ __volatile__(
-        "testl $0x80000000, %0 \n\t"
+        "testl $0x80000000, %0 \n\t" //IOTRAP_CHAIN_PREVIOUS
         "jnz 1f \n\t"
         "andl $0x7FFFFFFF, %0 \n\t"
         "movl %0, %%ss:8(%%esp) \n\t" //inval

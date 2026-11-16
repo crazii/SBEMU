@@ -10,7 +10,7 @@
 
 BOOL VDPMI_Detect();
 
-//install io potr traps, MUST be done before VDPMI_InstallISR
+//install io port traps, MUST be done before VDPMI_InstallISR
 
 BOOL VDPMI_Install_IOPortTrap(SBEMU_IODT* inputp iodt, uint16_t count, SBEMU_IOPT* outputp iopt);
 

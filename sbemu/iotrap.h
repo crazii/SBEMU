@@ -28,4 +28,8 @@ typedef struct SBEMU_IODT_LINK
 void UntrappedIO_OUT(uint16_t port, uint8_t value);
 uint8_t UntrappedIO_IN(uint16_t port);
 
+//pass trap chain to previous handler. for IN, return value is ignored.
+//this is needed to call builtin port trap handlers of VDPMI.
+#define IOTRAP_CHAIN_PREVIOUS 0x80000000
+
 #endif
