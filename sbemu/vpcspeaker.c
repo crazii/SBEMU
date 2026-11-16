@@ -154,7 +154,7 @@ void VPCSPEAKER_Shutdown(void)
 
 int VPCSPEAKER_IsActive(void)
 {
-    return spc.initialized && (spc.spkr_mode == SPKR_PIT_ON || spc.beep_latch);
+    return spc.initialized && (spc.spkr_mode != SPKR_OFF);
 }
 
 // ---------------------------------------------------------------------------
