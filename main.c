@@ -1054,7 +1054,7 @@ int main(int argc, char* argv[])
         for(int i = 0; i < 3; i++) {
             MAIN_PCSPEAKER_IODT[i].handler = (void*)VPCSPEAKER_IOHandler;
         }
-        VPCSPEAKER_Init(aui.freq_card);
+        VPCSPEAKER_Init(aui.freq_card, &MAIN_SoundStart);
         PCSpeakerInstalled = VDPMI_Install_IOPortTrap(MAIN_PCSPEAKER_IODT, 3, &MAIN_PCSPEAKER_IOPT);
         printf("PC Speaker emulation (Ports 42,43,61): ");
         MAIN_Print_Enabled_Newline(PCSpeakerInstalled);
@@ -1320,6 +1320,7 @@ static void MAIN_Interrupt()
             AU_stop(&aui);
             pcibios_disable_interrupt(aui.card_pci_dev);
             PIC_SetIRQMask(MAIN_OriPICMask);
+            //DBG_Logi("sound auto stopped.\n");
             aui_started = FALSE;
         }
     }

@@ -14,6 +14,7 @@
 #include "platform.h"
 #include "vpcspeaker.h"
 #include "iotrap.h"
+#include "../utility.h"
 #include <conio.h>
 #include <string.h>
 #include <pc.h>
@@ -60,6 +61,9 @@ static struct {
     // Global state
     int      initialized;
     int      output_freq;
+
+    //playback event
+    void(*start_playback)(void);
 } spc;
 
 // ---------------------------------------------------------------------------
@@ -70,6 +74,8 @@ static struct {
 static void vpcspeaker_update_pit(void)
 {
     if(spc.pit_count == 0) return;
+
+    FPUSS();
 
     double ticks = (double)spc.pit_count;
 
@@ -89,6 +95,8 @@ static void vpcspeaker_update_pit(void)
             spc.pit_half = ticks;
             break;
     }
+
+    FPUSR();
 }
 
 // Set Port 61h value
@@ -115,18 +123,22 @@ static void vpcspeaker_set_port61(uint8_t val)
     }
 
     (void)new_bits; // unused, kept for clarity
+
+    if(VPCSPEAKER_IsActive() && spc.start_playback)
+        spc.start_playback();
 }
 
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
-void VPCSPEAKER_Init(int output_freq)
+void VPCSPEAKER_Init(int output_freq, void(*start_playback)(void))
 {
     memset(&spc, 0, sizeof(spc));
     spc.output_freq = output_freq;
     spc.pit_count = 0xFFFF; // Default divisor
     spc.pit_mode = 3;
     spc.pit_rl = 3; // LSB then MSB
+    spc.start_playback = start_playback;
     vpcspeaker_update_pit();
 
     // Read real port 61 to sync state
@@ -142,7 +154,7 @@ void VPCSPEAKER_Shutdown(void)
 
 int VPCSPEAKER_IsActive(void)
 {
-    return spc.initialized;
+    return spc.initialized && (spc.spkr_mode == SPKR_PIT_ON || spc.beep_latch);
 }
 
 // ---------------------------------------------------------------------------
@@ -203,6 +215,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                 break;
             }
         }
+        return 0; //now VDPMI needs return 0 for out.
     }
     else // Read
     {
@@ -220,8 +233,8 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                 return real61;
             }
         }
+        return val;
     }
-    return val;
 }
 
 // ---------------------------------------------------------------------------

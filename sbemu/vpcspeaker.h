@@ -14,7 +14,7 @@
 
 // Initialize PC Speaker emulation
 // output_freq: PCM rate of the card
-void VPCSPEAKER_Init(int output_freq);
+void VPCSPEAKER_Init(int output_freq, void(*start_playback)(void));
 
 // Shut down and free resources
 void VPCSPEAKER_Shutdown(void);
