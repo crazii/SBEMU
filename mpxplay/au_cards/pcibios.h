@@ -115,6 +115,7 @@ void     pcibios_WriteConfig_Word(pci_config_s *, uint16_t, uint16_t);
 void     pcibios_WriteConfig_Dword(pci_config_s *, uint16_t, uint32_t);
 void     pcibios_set_master(pci_config_s *);
 void     pcibios_enable_interrupt(pci_config_s*);
+void     pcibios_disable_interrupt(pci_config_s*);
 void     pcibios_enable_memmap_set_master(pci_config_s *);
 void     pcibios_enable_memmap_set_master_all(pci_config_s *);
 

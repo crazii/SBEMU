@@ -347,6 +347,14 @@ void pcibios_enable_interrupt(pci_config_s* ppkey)
  pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
 }
 
+void pcibios_disable_interrupt(pci_config_s* ppkey)
+{
+ unsigned int cmd;
+ cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
+ cmd |= (1<<10);
+ pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
+}
+
 //protected mode 32 call success on award 6.0 BIOS
 //still no effect after win9x reboot to MS-DOS mode (probably device powered off. TODO: needs ACPI to powerup)
 #define USE_P32_CALL 1 //32bit protected mode call. if this doesn't work for some PCs, then the final solution should be programming the interrupt router.

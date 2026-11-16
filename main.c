@@ -82,7 +82,7 @@ static mpxplay_audioout_info_s aui = {0};
 static mpxplay_audioout_info_s fm_aui = {0};
 static mpxplay_audioout_info_s mpu401_aui = {0};
 static BOOL aui_started;
-static const uint32_t AUI_STOP_DELAY = 64;
+static const uint32_t AUI_STOP_DELAY = 128; //delay of interrupt count to stop sound card
 static uint32_t aui_stop_delay;
 
 #define MAIN_PCM_SAMPLESIZE 16384
@@ -90,14 +90,15 @@ static uint32_t aui_stop_delay;
 static int16_t MAIN_OPLPCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCMResample[MAIN_PCM_SAMPLESIZE];
-static int16_t MAIN_LastResample[SBEMU_CHANNELS];
 #if MAIN_PCM_RESAMPLE_INTERPOLATION
+static int16_t MAIN_LastResample[SBEMU_CHANNELS];
 static int MAIN_LastSBRate = 0;
 #endif
 
 static DPMI_ISR_HANDLE MAIN_IntHandlePM;
 static DPMI_REG MAIN_RMIntREG;
 static uint8_t MAIN_VDPMI_Present = 0;
+static uint32_t MAIN_OriPICMask;
 
 SBEMU_EXTFUNS MAIN_SbemuExtFun;
 
@@ -446,6 +447,8 @@ static void MAIN_SoundStart() //start sound callback. sound auto stops so there'
 {
     if(!aui_started)
     {
+        PIC_UnmaskIRQ(aui.card_irq);
+        pcibios_enable_interrupt(aui.card_pci_dev);
         AU_prestart(&aui);
         AU_start(&aui);
         aui_started = TRUE;
@@ -744,7 +747,7 @@ int main(int argc, char* argv[])
         MAIN_CPrintf(LIGHTGREEN, "%d", aui.card_irq);
         printf(".\n");
     }
-    pcibios_enable_interrupt(aui.card_pci_dev);
+    pcibios_disable_interrupt(aui.card_pci_dev); //pcibios_enable_interrupt(aui.card_pci_dev);
 
     printf("Real mode support: ");
     MAIN_Print_Enabled_Newline(TRUE);
@@ -855,7 +858,7 @@ int main(int argc, char* argv[])
     BOOL InstalledSB = VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
     _LOG("sound card IRQ: %d\n", aui.card_irq);
-    uint32_t ori_irqmask = PIC_GetIRQMask();
+    MAIN_OriPICMask = PIC_GetIRQMask();
     PIC_MaskIRQ(aui.card_irq);
     AU_ini_interrupts(&aui);
     int samplerate = MAIN_Options[OPT_RATE].value;
@@ -915,13 +918,10 @@ int main(int argc, char* argv[])
         exit(-1);
     }
 
-    PIC_UnmaskIRQ(aui.card_irq);
+    PIC_SetIRQMask(MAIN_OriPICMask);
 
     if(!(MAIN_TSRed=DPMI_TSR()))
-    {
-        PIC_SetIRQMask(ori_irqmask);
         MAIN_CPrintf(RED, "Error: Failed installing TSR.\n"); 
-    }
     return 1;
 }
 
@@ -1016,7 +1016,6 @@ static void MAIN_Interrupt()
         int channels = SBEMU_GetChannels();
         _LOG("sample rate: %d %d\n", SB_Rate, aui.freq_card);
         _LOG("channels: %d, size:%d\n", channels, samplesize);
-        //_LOG("digital start\n");
         int pos = 0;
         do
         {
@@ -1131,6 +1130,8 @@ static void MAIN_Interrupt()
         if(aui_started && ++aui_stop_delay > AUI_STOP_DELAY) //just wait for the remaining feeded buffer being played completely. may also avoid on/off pingpong
         {
             AU_stop(&aui);
+            pcibios_disable_interrupt(aui.card_pci_dev);
+            PIC_SetIRQMask(MAIN_OriPICMask);
             aui_started = FALSE;
         }
     }
@@ -1473,6 +1474,7 @@ static BOOL MAIN_TSR_Interrupt()
                     AU_ini_interrupts(&aui);
                     AU_setmixer_init(&aui);
                     AU_setmixer_outs(&aui, MIXER_SETMODE_ABSOLUTE, 100);
+                    AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
                     MAIN_Options[OPT_VOL].setcmd |= MAIN_SETCMD_CHGD;   //mark volume dirty
                 }
                 _LOG("Change sample rate\n");
@@ -1481,17 +1483,16 @@ static BOOL MAIN_TSR_Interrupt()
                 int samplerate = MAIN_Options[OPT_RATE].value;
                 mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
                 AU_setrate(&aui, &adi);
-                if(OPT_CHANGED(OPT_RATE))
+                if(OPT_CHANGED(OPT_RATE) || MAIN_Options[OPT_RESET].value)
                     OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart);
                 aui_started = FALSE;
             }
-            if(OPT_CHANGED(OPT_VOL))
+            if(OPT_CHANGED(OPT_VOL) || MAIN_Options[OPT_RESET].value)
             {
                 _LOG("Reset volume\n");
                 AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
             }
             FPUSR();
-            PIC_UnmaskIRQ(irq);
 
             if(OPT_CHANGED(OPT_DMA))
             {
