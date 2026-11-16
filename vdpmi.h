@@ -78,6 +78,8 @@ uint32_t VDPMI_AllocRMMemory(uint32_t bytes);
 
 //the return value indicates whether to chain the INT
 typedef BOOL (*VDPMI_RMINT_HOOK)();
+
+//install RM hook in PM without touching IVT
 //MUST be done after VDPMI_InstallISR
 BOOL VDPMI_Install_RMINT_Hook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg);
 

@@ -66,9 +66,6 @@ static void DPMI_Shutdown(void);
 
 #define NEW_IMPL 1
 #if NEW_IMPL
-extern uint32_t DPMI_InitTSR(uint32_t base, uint32_t newbase, uint32_t* poffset, uint32_t* psize);
-extern BOOL DPMI_ShutdownTSR();
-static uint32_t XMS_Bias;
 #else
 static __dpmi_meminfo XMS_Info;
 #endif

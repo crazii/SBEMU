@@ -7,7 +7,7 @@ static VDPMI_VDMA_State VDMA_State[8];
 
 static uint32_t VDMA_LAddr[8];
 
-//query state actively, not need, using callback is OK
+//query state actively, not needed, using callback is OK
 #define VDMA_GET_STATE_ACTIVELY 0
 //use mmap directly (1) or use VDMA_Get_Region_Info (0)
 //mmap only works for VDPMI with 1:1 identity mapping

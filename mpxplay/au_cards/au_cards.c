@@ -472,6 +472,7 @@ auinit_retry:
   cprintf("%s", aui->card_handler->shortname);
 
   textcolor(LIGHTGRAY);
+  cprintf(" IRQ %d", aui->card_irq);
   cprintf(".\r\n");
  }
 #endif
