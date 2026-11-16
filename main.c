@@ -1032,13 +1032,13 @@ static void MAIN_Interrupt()
                 count = max(min(2,count), count*SB_Rate/aui.freq_card); //need at least 2 for interpolation
             }
             else if(SB_Rate > aui.freq_card+50)
-                count = count*SB_Rate/aui.freq_card;
+                count = max(1, count*SB_Rate/aui.freq_card);
             else
                 resample = FALSE;
             count = min(count, max(1,(DMA_Count)>>(samplesize-1)>>(channels-1))); //max for stereo initial 1 byte
             count = min(count, max(1,(SB_Bytes-SB_Pos)>>(samplesize-1)>>(channels-1))); //max for stereo initial 1 byte. 1/2channel = 0, make it 1
             if(SBEMU_GetBits()<8) //ADPCM 8bit
-                count = max(1, count / (9 / SBEMU_GetBits()));
+                count = max(2, count / (9 / SBEMU_GetBits()));
             _LOG("samples:%d %d %d, %d %d, %d %d res=%d\n", samples, pos+count, count, DMA_Count, DMA_Index, SB_Bytes, SB_Pos, resample);
             int bytes = count * samplesize * channels;
 
