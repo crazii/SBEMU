@@ -184,12 +184,10 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                         spc.pit_state = 0; // Next write is LSB
                     }
                 }
-                return IOTRAP_CHAIN_PREVIOUS;
+                return IOTRAP_CHAIN_PREVIOUS; //only intercept the data, real io chains to original (e.g. VDPMI's internal handler)
             }
             case 0x42: // PIT Channel 2 Data
             {
-                outp(0x42, val);
-
                 if(spc.pit_rl == 1) { // LSB only
                     spc.pit_count = (spc.pit_count & 0xFF00) | (val & 0xFF);
                     vpcspeaker_update_pit();
@@ -206,7 +204,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                         vpcspeaker_update_pit();
                     }
                 }
-                break;
+                return IOTRAP_CHAIN_PREVIOUS; //it might be OK to write port 42h directly but better chain the write to prev handler.
             }
             case 0x61: // System Control Port
             {
@@ -223,7 +221,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
         {
             case 0x43:
             case 0x42:
-                return IOTRAP_CHAIN_PREVIOUS;
+                return IOTRAP_CHAIN_PREVIOUS; //not handled, chains to prev handler
             case 0x61:
             {
                 // We must return the real port 61 (which contains timer tick bits etc)
