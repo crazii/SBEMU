@@ -16,6 +16,7 @@
 #include <vgus.h>
 #include <vdisney.h>
 #include <vpcspeaker.h>
+#include <fpus.h>
 #include "vdpmi.h"
 #include "serial.h"
 #include "utility.h"
@@ -1179,8 +1180,13 @@ static void MAIN_Interrupt()
 
     RESETIF();
     BOOL vmpu_active = VMPU_IsActive();
-    SETIF();
     BOOL opl_active = MAIN_Options[OPT_OPL].value && !fm_aui.fm && OPL3EMU_IsActive();
+    BOOL pcspeaker_active = VPCSPEAKER_IsActive();
+    SETIF();
+
+    if(vmpu_active || pcspeaker_active)
+        FPUSS_INT();
+
     int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
     VDMA_InitIRQ(dma);
     BOOL digital = SBEMU_HasStarted() && VDMA_IsEnabled(dma);
@@ -1462,6 +1468,9 @@ static void MAIN_Interrupt()
     aui.pcm_sample = MAIN_PCM;
     AU_writedata(&aui);
     //_LOG("MAIN INT END\n");
+
+    if(vmpu_active || pcspeaker_active)
+        FPUSR_INT();
 }
 
 void MAIN_TSR_InstallationCheck()
@@ -1658,7 +1667,7 @@ static BOOL MAIN_TSR_Interrupt()
                 MAIN_Options[i].setcmd |= MAIN_SETCMD_STRCPY|MAIN_SETCMD_CHGD;
             }
 
-            FPUSS();
+            FPUSS_INT();
             int irq = aui.card_irq;
             PIC_MaskIRQ(irq);
 
@@ -1711,7 +1720,7 @@ static BOOL MAIN_TSR_Interrupt()
                 _LOG("Reset volume\n");
                 AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
             }
-            FPUSR();
+            FPUSR_INT();
 
             if(OPT_CHANGED(OPT_DMA))
             {

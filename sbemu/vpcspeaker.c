@@ -14,7 +14,7 @@
 #include "platform.h"
 #include "vpcspeaker.h"
 #include "iotrap.h"
-#include "../utility.h"
+#include "fpus.h"
 #include <conio.h>
 #include <string.h>
 #include <pc.h>
@@ -75,7 +75,7 @@ static void vpcspeaker_update_pit(void)
 {
     if(spc.pit_count == 0) return;
 
-    FPUSS();
+    FPUSS_IO();
 
     double ticks = (double)spc.pit_count;
 
@@ -96,7 +96,7 @@ static void vpcspeaker_update_pit(void)
             break;
     }
 
-    FPUSR();
+    FPUSR_IO();
 }
 
 // Set Port 61h value
@@ -255,6 +255,8 @@ void VPCSPEAKER_GenSamples(int16_t *pcm16, int samples, int freq, int domix)
         }
     }
 
+    FPUSS_INT();
+
     // How many PIT ticks happen per audio sample?
     double ticks_per_sample = (double)PIT_FREQ / freq;
 
@@ -319,6 +321,8 @@ void VPCSPEAKER_GenSamples(int16_t *pcm16, int samples, int freq, int domix)
             pcm16[i*2+1] = sample_val;
         }
     }
+
+    FPUSR_INT();
 }
 
 #endif // SBEMU_PCSPEAKER

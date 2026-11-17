@@ -96,6 +96,7 @@ SBEMU_SRC := sbemu/dbopl.cpp \
 	     sbemu/vgus.c \
 	     sbemu/vdisney.c \
 	     sbemu/vpcspeaker.c \
+		 sbemu/fpus.c \
 	     sbemu/dpmi/dpmi.c \
 	     sbemu/dpmi/dbgutil.c \
 	     sbemu/dpmi/dpmi_dj2.c \

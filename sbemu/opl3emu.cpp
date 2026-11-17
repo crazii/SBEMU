@@ -1,6 +1,6 @@
 #include <malloc.h> //alloca
 #include "platform.h"
-#include "../utility.h"
+#include "fpus.h"
 #include "opl3emu.h"
 #include "dbopl.h"
 
