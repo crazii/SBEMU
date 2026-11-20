@@ -414,10 +414,8 @@ uint8_t VDPMI_UntrappedIO_Read(uint16_t port)
     return result;
 }
 
-#if !VDPMI_IOPL
 void UntrappedIO_OUT(uint16_t port, uint8_t value) __attribute__((alias("VDPMI_UntrappedIO_Write")));
 uint8_t UntrappedIO_IN(uint16_t port) __attribute__((alias("VDPMI_UntrappedIO_Read")));
-#endif
 
 BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), DPMI_ISR_HANDLE* handle)
 {

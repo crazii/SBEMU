@@ -333,6 +333,27 @@ SBEMU_IOPT OPL3IOPT;
 SBEMU_IOPT MPUIOPT;
 SBEMU_IOPT MAIN_SB_IOPT;
 
+#if SBEMU_PCSPEAKER
+SBEMU_IODT MAIN_PCSPEAKER_IODT[3] = 
+{
+    0x42, &VPCSPEAKER_IOHandler,
+    0x43, &VPCSPEAKER_IOHandler,
+    0x61, &VPCSPEAKER_IOHandler,
+};
+SBEMU_IOPT MAIN_PCSPEAKER_IOPT;
+#endif
+
+#if SBEMU_DISNEY
+// Ports 0x378 (Data), 0x379 (Status), 0x37A (Control)
+SBEMU_IODT MAIN_DISNEY_IODT[3] =
+{
+    VDISNEY_BASE + 0, &VDISNEY_IOHandler,
+    VDISNEY_BASE + 1, &VDISNEY_IOHandler,
+    VDISNEY_BASE + 2, &VDISNEY_IOHandler,
+};
+SBEMU_IOPT MAIN_DISNEY_IOPT;
+#endif
+
 #if SBEMU_GUS
 // GUS IO handler — single entry point dispatching all GUS ports
 static uint32_t MAIN_GUS_IO(uint32_t port, uint32_t val, uint32_t out)
@@ -453,6 +474,12 @@ struct MAIN_OPT
     "/P", "UART mode MPU-401 IO address [*]", 0x330, 0,
     "/MCOM", "UART mode MPU-401 COM port (1=COM1, 2=COM2, 3=COM3, 4=COM4, 9:HW MPU only, otherwise base address)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
+#if SBEMU_PCSPEAKER
+    "/VPCS", "Enable virtual PC Speaker", 1, 0,
+#endif
+#if SBEMU_DISNEY
+    "/VDISNEY", "Enable virtual Disney Sound Source", 1, 0,
+#endif
 #if SBEMU_GUS
     "/GUS",  "Enable Gravis UltraSound emulation (0=disabled)", 0, MAIN_SETCMD_BASE10,
     "/GA",   "GUS I/O base address (220 or 240)", 0x240, 0,
@@ -492,6 +519,12 @@ enum EOption
     OPT_MPUADDR,
     OPT_MPUCOMPORT,
     OPT_COMPORTLIST,
+#if SBEMU_PCSPEAKER
+    OPT_VPCS,
+#endif
+#if SBEMU_DISNEY
+    OPT_VDISNEY,
+#endif
 #if SBEMU_GUS
     OPT_GUS,
     OPT_GUS_ADDR,
@@ -1026,17 +1059,9 @@ int main(int argc, char* argv[])
 
 #if SBEMU_DISNEY
     // Disney Sound Source / Covox emulation (LPT1 parallel port DAC)
+    if(MAIN_Options[OPT_VDISNEY].value)
     {
-        static SBEMU_IODT MAIN_DISNEY_IODT[3];
-        static SBEMU_IOPT MAIN_DISNEY_IOPT;
-        static BOOL DisneyInstalled = FALSE;
-        // Ports 0x378 (Data), 0x379 (Status), 0x37A (Control)
-        MAIN_DISNEY_IODT[0].port = VDISNEY_BASE + 0;
-        MAIN_DISNEY_IODT[1].port = VDISNEY_BASE + 1;
-        MAIN_DISNEY_IODT[2].port = VDISNEY_BASE + 2;
-        for(int i = 0; i < 3; i++) {
-            MAIN_DISNEY_IODT[i].handler = (void*)VDISNEY_IOHandler;
-        }
+        BOOL DisneyInstalled = FALSE;
         VDISNEY_Init(aui.freq_card, &MAIN_SoundStart);
         DisneyInstalled = VDPMI_Install_IOPortTrap(MAIN_DISNEY_IODT, 3, &MAIN_DISNEY_IOPT);
         printf("Disney Sound Source emulation (LPT1 0x378): ");
@@ -1045,16 +1070,10 @@ int main(int argc, char* argv[])
 #endif // SBEMU_DISNEY
 
 #if SBEMU_PCSPEAKER
+    //* --- PC Speaker init (andersrodrig) ---
+    if(MAIN_Options[OPT_VPCS].value)
     {
-        static SBEMU_IODT MAIN_PCSPEAKER_IODT[3];
-        static SBEMU_IOPT MAIN_PCSPEAKER_IOPT;
-        static BOOL PCSpeakerInstalled = FALSE;
-        MAIN_PCSPEAKER_IODT[0].port = 0x42; // PIT Channel 2
-        MAIN_PCSPEAKER_IODT[1].port = 0x43; // PIT Command
-        MAIN_PCSPEAKER_IODT[2].port = 0x61; // System Control
-        for(int i = 0; i < 3; i++) {
-            MAIN_PCSPEAKER_IODT[i].handler = (void*)VPCSPEAKER_IOHandler;
-        }
+        BOOL PCSpeakerInstalled = FALSE;
         VPCSPEAKER_Init(aui.freq_card, &MAIN_SoundStart);
         PCSpeakerInstalled = VDPMI_Install_IOPortTrap(MAIN_PCSPEAKER_IODT, 3, &MAIN_PCSPEAKER_IOPT);
         printf("PC Speaker emulation (Ports 42,43,61): ");
@@ -1181,8 +1200,9 @@ static void MAIN_Interrupt()
     RESETIF();
     BOOL vmpu_active = VMPU_IsActive();
     BOOL opl_active = MAIN_Options[OPT_OPL].value && !fm_aui.fm && OPL3EMU_IsActive();
-    BOOL pcspeaker_active = VPCSPEAKER_IsActive();
     SETIF();
+    BOOL pcspeaker_active = VPCSPEAKER_IsActive();
+    BOOL disney_ss_active = VDISNEY_IsActive();
 
     if(vmpu_active || pcspeaker_active)
         FPUSS_INT();
@@ -1317,7 +1337,7 @@ static void MAIN_Interrupt()
         cv_channels_1_to_n(MAIN_PCM, samples, 2, 2);
         digital = TRUE;
     }
-    else if(!opl_active && !vmpu_active)
+    else if(!opl_active && !vmpu_active && !pcspeaker_active && !disney_ss_active)
     {
         _LOG("muted\n");
         memset(MAIN_PCM, 0, samples*sizeof(int16_t)*2); //output muted samples.
@@ -1326,7 +1346,7 @@ static void MAIN_Interrupt()
             AU_stop(&aui);
             pcibios_disable_interrupt(aui.card_pci_dev);
             PIC_SetIRQMask(MAIN_OriPICMask);
-            //DBG_Logi("sound auto stopped.\n");
+            DBG_Logi("sound auto stopped.\n");
             aui_started = FALSE;
         }
     }
@@ -1448,17 +1468,17 @@ static void MAIN_Interrupt()
     }
 #endif
 
-#if SBEMU_DISNEY
-    if(VDISNEY_IsActive())
+#if SBEMU_PCSPEAKER
+    if(pcspeaker_active)
     {
-        VDISNEY_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/1);
+        VPCSPEAKER_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/digital|vmpu_active|opl_active);
     }
 #endif
 
-#if SBEMU_PCSPEAKER
-    if(VPCSPEAKER_IsActive())
+#if SBEMU_DISNEY
+    if(disney_ss_active)
     {
-        VPCSPEAKER_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/1);
+        VDISNEY_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/digital|vmpu_active|opl_active|pcspeaker_active);
     }
 #endif
 
@@ -1614,7 +1634,7 @@ static BOOL MAIN_TSR_Interrupt()
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return TRUE;
+                return FALSE;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
             //convert string to linear addr, for the SBEMU client to access
@@ -1630,7 +1650,7 @@ static BOOL MAIN_TSR_Interrupt()
                 if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
                     MAIN_Options[i].value = (uintptr_t)DPMI_L2PTR(MAIN_Options[i].value);
             }
-        }
+        } //case 01
         return FALSE;
         case 0x02: //set
         {
@@ -1640,6 +1660,7 @@ static BOOL MAIN_TSR_Interrupt()
                 return TRUE;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
+            CLIS();
 
             struct MAIN_OPT* _opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
             DPMI_LMemcpy(DPMI_PTR2L(_opt), MAIN_TSRREG.d.ebx, sizeof(MAIN_Options));
@@ -1712,7 +1733,12 @@ static BOOL MAIN_TSR_Interrupt()
                 mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
                 AU_setrate(&aui, &adi);
                 if(OPT_CHANGED(OPT_RATE) || MAIN_Options[OPT_RESET].value)
+                {
+                    #if SBEMU_PCSPEAKER
+                    VPCSPEAKER_Init(aui.freq_card, &MAIN_SoundStart);
+                    #endif
                     OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart);
+                }
                 aui_started = FALSE;
             }
             if(OPT_CHANGED(OPT_VOL) || MAIN_Options[OPT_RESET].value)
@@ -1818,8 +1844,10 @@ static BOOL MAIN_TSR_Interrupt()
             //cleanup changed states for all
             for(int i = 0; i < countof(MAIN_Options); ++i)
                 MAIN_Options[i].setcmd &= ~MAIN_SETCMD_CHGD;
-        }
+
+            STIL();
+        } //case 02
         return FALSE;
-    }
+    }//switch
     return FALSE;
 }

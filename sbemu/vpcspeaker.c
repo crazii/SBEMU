@@ -142,7 +142,9 @@ void VPCSPEAKER_Init(int output_freq, void(*start_playback)(void))
     vpcspeaker_update_pit();
 
     // Read real port 61 to sync state
-    vpcspeaker_set_port61(inp(0x61));
+    // directIO can be directly used for interrupts and io trap handler, because they're IOPL=3 (VDPMI)
+    // it might be better use untrapped io for init, if any other driver installed
+    vpcspeaker_set_port61(UntrappedIO_IN(0x61));
 
     spc.initialized = 1;
 }
@@ -154,7 +156,7 @@ void VPCSPEAKER_Shutdown(void)
 
 int VPCSPEAKER_IsActive(void)
 {
-    return spc.initialized && (spc.spkr_mode != SPKR_OFF);
+    return spc.initialized;// && (spc.spkr_mode != SPKR_OFF);
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +186,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                         spc.pit_state = 0; // Next write is LSB
                     }
                 }
-                return IOTRAP_CHAIN_PREVIOUS; //only intercept the data, real io chains to original (e.g. VDPMI's internal handler)
+                break;
             }
             case 0x42: // PIT Channel 2 Data
             {
@@ -204,16 +206,15 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                         vpcspeaker_update_pit();
                     }
                 }
-                return IOTRAP_CHAIN_PREVIOUS; //it might be OK to write port 42h directly but better chain the write to prev handler.
+                break;
             }
             case 0x61: // System Control Port
             {
-                outp(0x61, val);
                 vpcspeaker_set_port61(val & 0xFF);
                 break;
             }
         }
-        return 0; //now VDPMI needs return 0 for out.
+        return IOTRAP_CHAIN_PREVIOUS; //only intercept the data, real io chains to original (e.g. VDPMI's internal handler)
     }
     else // Read
     {
@@ -231,7 +232,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                 return real61;
             }
         }
-        return val;
+        return val; //dummy path
     }
 }
 
