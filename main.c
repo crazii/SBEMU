@@ -1346,7 +1346,7 @@ static void MAIN_Interrupt()
             AU_stop(&aui);
             pcibios_disable_interrupt(aui.card_pci_dev);
             PIC_SetIRQMask(MAIN_OriPICMask);
-            DBG_Logi("sound auto stopped.\n");
+            //DBG_Logi("sound auto stopped.\n");
             aui_started = FALSE;
         }
     }
