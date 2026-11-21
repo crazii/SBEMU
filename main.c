@@ -475,10 +475,10 @@ struct MAIN_OPT
     "/MCOM", "UART mode MPU-401 COM port (1=COM1, 2=COM2, 3=COM3, 4=COM4, 9:HW MPU only, otherwise base address)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
 #if SBEMU_PCSPEAKER
-    "/VPCS", "Enable virtual PC Speaker", 1, 0,
+    "/PCS", "Enable virtual PC Speaker", 1, 0,
 #endif
 #if SBEMU_DISNEY
-    "/VDISNEY", "Enable virtual Disney Sound Source", 1, 0,
+    "/DISNEY", "Enable virtual Disney Sound Source", 1, 0,
 #endif
 #if SBEMU_GUS
     "/GUS",  "Enable Gravis UltraSound emulation (0=disabled)", 0, MAIN_SETCMD_BASE10,
@@ -757,7 +757,8 @@ int main(int argc, char* argv[])
         for(int j = 0; j < OPT_COUNT; ++j)
         {
             int len = strlen(MAIN_Options[j].option);
-            if(memicmp(argv[i], MAIN_Options[j].option, len) == 0)
+            if(memicmp(argv[i], MAIN_Options[j].option, len) == 0 && 
+                (argv[i][len] == '=' || argv[i][len] == ':' || isdigit(argv[i][len]) || (MAIN_Options[j].setcmd&MAIN_SETCMD_STR)) )
             {
                 if(argv[i][len] == '=' || argv[i][len] == ':') ++len; //optional separator
                 int arglen = strlen(argv[i]);
