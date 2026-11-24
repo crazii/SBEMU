@@ -758,7 +758,7 @@ int main(int argc, char* argv[])
         {
             int len = strlen(MAIN_Options[j].option);
             if(memicmp(argv[i], MAIN_Options[j].option, len) == 0 && 
-                (argv[i][len] == '=' || argv[i][len] == ':' || isdigit(argv[i][len]) || (MAIN_Options[j].setcmd&MAIN_SETCMD_STR)) )
+                (argv[i][len] == '\0' || argv[i][len] == '=' || argv[i][len] == ':' || isdigit(argv[i][len]) || (MAIN_Options[j].setcmd&MAIN_SETCMD_STR)) )
             {
                 if(argv[i][len] == '=' || argv[i][len] == ':') ++len; //optional separator
                 int arglen = strlen(argv[i]);
