@@ -33,12 +33,13 @@ PROGNAME = "SBEMU";
 static BOOL MAIN_TSRed;
 
 #ifndef MAIN_SBEMU_VER
-#define MAIN_SBEMU_VER "1.0 beta6"
+#define MAIN_SBEMU_VER "1.0 beta7"
 #endif
 
 #define MAIN_PCM_RESAMPLE_INTERPOLATION 0 //causing slight noises, don't enable
 #define MAIN_VMPU_HDPMI_MEMFIX 1 //workaround hdpmi bug that a TSR allocated memory being treated as primary client's, also better by avoiding DPMI memory fragments
                             //details on '_freeclientmemory' at I31MEM.ASM of HDPMI.
+#define MAIN_INT_USE_SIGNATURE 1 //use signature number for tsr int instead of rm strings to avoid memory usage
 
 //we can enable IF but VIF cannot be enabled because we don't know if current vm is safe for (virtual) interrupts,
 //and the primary client's rm stack will be used for rm ints and it is not safe when VIF=0.
@@ -52,9 +53,6 @@ static BOOL MAIN_TSRed;
 #define SETIF() 
 #define RESETIF() 
 #endif
-
-#define MAIN_TSR_INT 0x2D   //AMIS multiplex. TODO: 0x2F?
-#define MAIN_TSR_INTSTART_ID 0x01 //start id
 
 #if SBEMU_VMPU 
 
@@ -109,11 +107,22 @@ SBEMU_EXTFUNS MAIN_SbemuExtFun;
 static void MAIN_Interrupt();
 static void MAIN_InterruptPM(unsigned esp, unsigned ss);
 
+#if MAIN_INT_USE_SIGNATURE
+#define MAIN_TSR_INT 0x2D   //AMIS multiplex. this is a non-std installation check without using string ids, but uses 2 dword registers
+#define MAIN_TSR_INTSTART_ID 0xFF
+#define MAIN_INTSIG1 0x5BE0FF00UL
+#define MAIN_INTSIG2 0x4D454253UL
+#define MAIN_INTREPLY1 0x5BE0A5A5
+#define MAIN_INTREPLY2 0x534559
+#else
+#define MAIN_TSR_INT 0x2D   //AMIS multiplex. TODO: 0x2F?
+#define MAIN_TSR_INTSTART_ID 0x01 //start id
+static uint32_t MAIN_ISR_DOSID;
+static const char MAIN_ISR_DOSID_String[] = "Crazii  SBEMU   Sound Blaster emulation on AC97"; //8:8:asciiz
+#endif
 static DPMI_ISR_HANDLE MAIN_TSRIntHandle;
 static DPMI_REG MAIN_TSRREG;
 static uint32_t MAIN_TSR_INT_FNO = MAIN_TSR_INTSTART_ID;
-static uint32_t MAIN_ISR_DOSID;
-static const char MAIN_ISR_DOSID_String[] = "Crazii  SBEMU   Sound Blaster emulation on AC97"; //8:8:asciiz
 static void MAIN_TSR_InstallationCheck();
 static BOOL MAIN_TSR_Interrupt();
 
@@ -475,10 +484,10 @@ struct MAIN_OPT
     "/MCOM", "UART mode MPU-401 COM port (1=COM1, 2=COM2, 3=COM3, 4=COM4, 9:HW MPU only, otherwise base address)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
 #if SBEMU_PCSPEAKER
-    "/PCS", "Enable virtual PC Speaker", 1, 0,
+    "/PCS", "Enable PC Speaker emulation", 1, 0,
 #endif
 #if SBEMU_DISNEY
-    "/DISNEY", "Enable virtual Disney Sound Source", 1, 0,
+    "/DSS", "Enable Disney Sound Source emulation", 1, 0,
 #endif
 #if SBEMU_GUS
     "/GUS",  "Enable Gravis UltraSound emulation (0=disabled)", 0, MAIN_SETCMD_BASE10,
@@ -1085,19 +1094,23 @@ int main(int argc, char* argv[])
     BOOL TSR_ISR = FALSE;
     for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
     {
+        #if !MAIN_INT_USE_SIGNATURE
         DPMI_REG r = {0};
         r.h.ah = i;
         //DBG_DumpREG(&r);
         DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
         if(r.h.al != 0) //find free multiplex number
             continue;
+        #endif
         MAIN_TSR_INT_FNO = i;
         TSR_ISR = VDPMI_Install_RMINT_Hook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
         if(!TSR_ISR)
             break;
+        #if !MAIN_INT_USE_SIGNATURE
         MAIN_ISR_DOSID = VDPMI_AllocRMMemory((sizeof(MAIN_ISR_DOSID_String)+15)>>4);
         //printf("DOSID:%x\n", MAIN_ISR_DOSID);
         DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID>>16,MAIN_ISR_DOSID&0xFFFF), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
+        #endif
         break;
     }
 
@@ -1496,139 +1509,169 @@ static void MAIN_Interrupt()
 
 void MAIN_TSR_InstallationCheck()
 {
-    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
+    DPMI_REG r = {0};
+    int i = -1;
+    for(int id = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++id)
     { //detect TSR existence
-        DPMI_REG r = {0};
-        r.h.ah = i;
+        #if MAIN_INT_USE_SIGNATURE
+        r.d.eax = MAIN_INTSIG1;
+        r.d.edx = MAIN_INTSIG2;
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        if(r.d.eax == MAIN_INTREPLY1 && r.d.edx == MAIN_INTREPLY2)
+        {
+            i = id;
+            r.d.eax = MAIN_INTSIG1;
+            r.d.edx = MAIN_INTSIG2;
+            break;
+        }
+        else
+            return; //not installed
+        #else
+        r.h.ah = id;
         DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
         if(r.h.al == 0)
             continue;
         //printf("DOSID:%x\n", DPMI_SEGOFF2L(r.w.dx, r.w.di));
         if(DPMI_LMemcmp(DPMI_SEGOFF2L(r.w.dx, r.w.di), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), 16) == 0)
         {
-            printf("%s is active.\n", PROGNAME);
+            i = id;
+            break;
+        }
+        #endif
+    }
 
-            //note: copy array won't copy string pointers in the array, don't reference them, use string in MAIN_Options.
-            //except for MAIN_SETCMD_STR, they are converted to linear addresses.
-            struct MAIN_OPT* opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
-            r.h.ah = i;
-            r.h.al = 0x01; //get current settings
-            r.d.ebx = DPMI_PTR2L(opt); //dest
-            r.d.ecx = sizeof(MAIN_Options); //size: in case that a different version of SBEMU is installed
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
-                exit(-1);
-            }
+    printf("%s is active.\n", PROGNAME);
 
-            for(int j = 0; j < OPT_COUNT; ++j)
-            {
-                if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[j].setcmd&MAIN_SETCMD_HIDDEN))
-                    continue;
-                if((MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && 
-                    ( (MAIN_Options[j].setcmd&MAIN_SETCMD_STRCS) && DPMI_LStrcmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0
-                        || DPMI_LStricmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0 ) )
-                {
-                    uint32_t len = DPMI_LStrlen(opt[j].value);
-                    char* buf = alloca(len+1);
-                    DPMI_LMemcpy(DPMI_PTR2L(buf), opt[j].value, len+1);
-                    MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
-                    MAIN_CPrintf(RED, "%s", buf); MAIN_CPrintf(LIGHTGRAY, " to "); MAIN_CPrintf(LIGHTGREEN, "%s\n", (const char*)MAIN_Options[j].value);
-                    opt[j].value = DPMI_PTR2L((char*)MAIN_Options[j].value);
-                }
-                else if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && MAIN_Options[j].value != opt[j].value)
-                {
-                    int radix10 = MAIN_Options[j].setcmd&MAIN_SETCMD_BASE10;
-                    MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
-                    MAIN_CPrintf(RED, radix10 ? "%d" : "%x", opt[j].value); MAIN_CPrintf(LIGHTGRAY, " to ");
-                    MAIN_CPrintf(LIGHTGREEN, radix10 ? "%d\n" : "%x\n", MAIN_Options[j].value);
-                    opt[j].value = MAIN_Options[j].value;
-                }
-            }
+    //note: copy array won't copy string pointers in the array, don't reference them, use string in MAIN_Options.
+    //except for MAIN_SETCMD_STR, they are converted to linear addresses.
+    struct MAIN_OPT* opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
+    r.h.ah = i;
+    r.h.al = 0x01; //get current settings
+    r.d.ebx = DPMI_PTR2L(opt); //dest
+    r.d.ecx = sizeof(MAIN_Options); //size: in case that a different version of SBEMU is installed
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n", r.d.eax, r.d.edx);
+        exit(-1);
+    }
 
-#if SBEMU_VMPU //special handling for VMPU. the TSR has freed its RM translation buffer so it cannot do IO in PM.
-            opt[OPT_VMPU_SFBUF].value = 0;
-            if(MAIN_Options[OPT_VMPU_VOICES].value && MAIN_Options[OPT_MPUADDR].value)
-            {
-                char path[_MAX_PATH];
-                const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
-                uint32_t len = 0;
-                void* sf_data = load_file(get_abs_path(path, sizeof(path), sf), sizeof(uint32_t), &len); //freed on exit
-                if(!sf_data)
-                {
-                    MAIN_CPrintf(RED, "Failed to load Soundfont file to memory: %s\n", path); //OOM? should be streaming but unable to do that.
-                    exit(-1);
-                }
-                *(uint32_t*)sf_data = len;
-                opt[OPT_VMPU_SFBUF].value = DPMI_PTR2L(sf_data);
-            }
-#endif
-
-            if(MAIN_Options[OPT_RESET].value)
-                printf("Resetting sound card driver...\n");
-            printf("\n");
-
-            if((MAIN_Options[OPT_ADDR].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_IRQ].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_DMA].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_TYPE].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_HDMA].setcmd&MAIN_SETCMD_SET))
-                MAIN_SetBlasterEnv(opt);
-
-            r.h.ah = i;
-            r.h.al = 0x02; //set new settings
-            r.d.ebx = DPMI_PTR2L(opt);
-            r.d.ecx = sizeof(MAIN_Options);
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to update settings to SBEMU TSR.\n");
-                exit(-1);
-            }
-
-            r.h.ah = i;
-            r.h.al = 0x01; //read back to confirm
-            r.d.ebx = DPMI_PTR2L(opt);
-            r.d.ecx = sizeof(MAIN_Options);
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
-                exit(-1);
-            }
-
-            printf("Current settings:\n");
-            for(int i = OPT_Help+1; i < OPT_COUNT; ++i)
-            {
-                if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_HIDDEN))
-                {
-                    if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
-                    {
-                        uint32_t len = DPMI_LStrlen(opt[i].value);
-                        char* buf = alloca(len+1);
-                        DPMI_LMemcpy(DPMI_PTR2L(buf), opt[i].value, len+1);
-                        printf("%-8s: %s\n", MAIN_Options[i].option, buf);
-                    }
-                    else
-                        printf( (MAIN_Options[i].setcmd&MAIN_SETCMD_BASE10) ? "%-8s: %d\n":"%-8s: %x\n", MAIN_Options[i].option, opt[i].value);
-                }
-            }
-            exit(0);
+    for(int j = 0; j < OPT_COUNT; ++j)
+    {
+        if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[j].setcmd&MAIN_SETCMD_HIDDEN))
+            continue;
+        if((MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && 
+            ( (MAIN_Options[j].setcmd&MAIN_SETCMD_STRCS) && DPMI_LStrcmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0
+                || DPMI_LStricmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0 ) )
+        {
+            uint32_t len = DPMI_LStrlen(opt[j].value);
+            char* buf = alloca(len+1);
+            DPMI_LMemcpy(DPMI_PTR2L(buf), opt[j].value, len+1);
+            MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
+            MAIN_CPrintf(RED, "%s", buf); MAIN_CPrintf(LIGHTGRAY, " to "); MAIN_CPrintf(LIGHTGREEN, "%s\n", (const char*)MAIN_Options[j].value);
+            opt[j].value = DPMI_PTR2L((char*)MAIN_Options[j].value);
+        }
+        else if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && MAIN_Options[j].value != opt[j].value)
+        {
+            int radix10 = MAIN_Options[j].setcmd&MAIN_SETCMD_BASE10;
+            MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
+            MAIN_CPrintf(RED, radix10 ? "%d" : "%x", opt[j].value); MAIN_CPrintf(LIGHTGRAY, " to ");
+            MAIN_CPrintf(LIGHTGREEN, radix10 ? "%d\n" : "%x\n", MAIN_Options[j].value);
+            opt[j].value = MAIN_Options[j].value;
         }
     }
+
+#if SBEMU_VMPU //special handling for VMPU. the TSR has freed its RM translation buffer so it cannot do IO in PM.
+    opt[OPT_VMPU_SFBUF].value = 0;
+    if(MAIN_Options[OPT_VMPU_VOICES].value && MAIN_Options[OPT_MPUADDR].value)
+    {
+        char path[_MAX_PATH];
+        const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
+        uint32_t len = 0;
+        void* sf_data = load_file(get_abs_path(path, sizeof(path), sf), sizeof(uint32_t), &len); //freed on exit
+        if(!sf_data)
+        {
+            MAIN_CPrintf(RED, "Failed to load Soundfont file to memory: %s\n", path); //OOM? should be streaming but unable to do that.
+            exit(-1);
+        }
+        *(uint32_t*)sf_data = len;
+        opt[OPT_VMPU_SFBUF].value = DPMI_PTR2L(sf_data);
+    }
+#endif
+
+    if(MAIN_Options[OPT_RESET].value)
+        printf("Resetting sound card driver...\n");
+    printf("\n");
+
+    if((MAIN_Options[OPT_ADDR].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_IRQ].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_DMA].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_TYPE].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_HDMA].setcmd&MAIN_SETCMD_SET))
+        MAIN_SetBlasterEnv(opt);
+
+    r.h.ah = i;
+    r.h.al = 0x02; //set new settings
+    r.d.ebx = DPMI_PTR2L(opt);
+    r.d.ecx = sizeof(MAIN_Options);
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to update settings to SBEMU TSR.\n");
+        exit(-1);
+    }
+
+    r.h.ah = i;
+    r.h.al = 0x01; //read back to confirm
+    r.d.ebx = DPMI_PTR2L(opt);
+    r.d.ecx = sizeof(MAIN_Options);
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
+        exit(-1);
+    }
+
+    printf("Current settings:\n");
+    for(int i = OPT_Help+1; i < OPT_COUNT; ++i)
+    {
+        if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_HIDDEN))
+        {
+            if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
+            {
+                uint32_t len = DPMI_LStrlen(opt[i].value);
+                char* buf = alloca(len+1);
+                DPMI_LMemcpy(DPMI_PTR2L(buf), opt[i].value, len+1);
+                printf("%-8s: %s\n", MAIN_Options[i].option, buf);
+            }
+            else
+                printf( (MAIN_Options[i].setcmd&MAIN_SETCMD_BASE10) ? "%-8s: %d\n":"%-8s: %x\n", MAIN_Options[i].option, opt[i].value);
+        }
+    }
+    exit(0);
 }
 
 static BOOL MAIN_TSR_Interrupt()
 {
-    if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
-    {
+    #if MAIN_INT_USE_SIGNATURE
+    if((MAIN_TSRREG.d.eax&~0xF) != (MAIN_INTSIG1&~0xF) || MAIN_TSRREG.d.edx != MAIN_INTSIG2)
         return TRUE; //chain
-    }
+    #else
+    if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
+        return TRUE; //chain    
+    #endif
     //DBG_Log("call tsr\n");
     switch(MAIN_TSRREG.h.al)
     {
         case 0x00:  //AMIS installation check
+            #if MAIN_INT_USE_SIGNATURE
+            MAIN_TSRREG.d.eax = MAIN_INTREPLY1;
+            MAIN_TSRREG.d.edx = MAIN_INTREPLY2;
+            #else
             MAIN_TSRREG.h.al = 0xFF;
             MAIN_TSRREG.w.cx = 0x0100; //bcd version
             MAIN_TSRREG.w.dx = (MAIN_ISR_DOSID&0xFFFF); //a real mode string buffer of identification: segment
             MAIN_TSRREG.w.di = 0; //offset
+            #endif
         return FALSE;
         case 0x01: //query
         {
