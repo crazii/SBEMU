@@ -27,8 +27,7 @@
 extern void _go32_dpmi_set_iret_eax(unsigned val, unsigned esp, unsigned ss);
 extern unsigned int _go32_dpmi_get_eax(unsigned esp, unsigned ss);
 
-static const char *
-PROGNAME = "SBEMU";
+#define PROGNAME "SBEMU"
 
 static BOOL MAIN_TSRed;
 
@@ -39,7 +38,7 @@ static BOOL MAIN_TSRed;
 #define MAIN_PCM_RESAMPLE_INTERPOLATION 0 //causing slight noises, don't enable
 #define MAIN_VMPU_HDPMI_MEMFIX 1 //workaround hdpmi bug that a TSR allocated memory being treated as primary client's, also better by avoiding DPMI memory fragments
                             //details on '_freeclientmemory' at I31MEM.ASM of HDPMI.
-#define MAIN_INT_USE_SIGNATURE 1 //use signature number for tsr int instead of rm strings to avoid memory usage
+#define MAIN_TSRINT_USE_SIGNATURE 1 //use signature number for tsr int instead of rm strings to avoid memory usage
 
 //we can enable IF but VIF cannot be enabled because we don't know if current vm is safe for (virtual) interrupts,
 //and the primary client's rm stack will be used for rm ints and it is not safe when VIF=0.
@@ -107,7 +106,7 @@ SBEMU_EXTFUNS MAIN_SbemuExtFun;
 static void MAIN_Interrupt();
 static void MAIN_InterruptPM(unsigned esp, unsigned ss);
 
-#if MAIN_INT_USE_SIGNATURE
+#if MAIN_TSRINT_USE_SIGNATURE
 #define MAIN_TSR_INT 0x2D   //AMIS multiplex. this is a non-std installation check without using string ids, but uses 2 dword registers
 #define MAIN_TSR_INTSTART_ID 0xFF
 #define MAIN_INTSIG1 0x5BE0FF00UL
@@ -374,7 +373,6 @@ static uint32_t MAIN_GUS_IO(uint32_t port, uint32_t val, uint32_t out)
 #define MAIN_GUS_IODT_COUNT 24
 static SBEMU_IODT MAIN_GUS_IODT[MAIN_GUS_IODT_COUNT];
 static SBEMU_IOPT MAIN_GUS_IOPT;
-static BOOL GUSInstalled = FALSE;
 
 static void MAIN_GUS_FillIODT(int base)
 {
@@ -503,6 +501,7 @@ struct MAIN_OPT
     "/VMSF", "VMPU Soundfont2 file", (uintptr_t)VMPU_DEF_SF2, MAIN_SETCMD_STR | (MAIN_VMPU_HDPMI_MEMFIX ? 0 : MAIN_SETCMD_HIDDEN), //NOTE: string ptr to int conversion always safe for 32bit code
     "/VMSFBF", "", 0, MAIN_SETCMD_INTRL|MAIN_SETCMD_HIDDEN,
 #endif
+    "/U", "Unload " PROGNAME, 0, MAIN_SETCMD_HIDDEN,
     NULL, NULL, 0,
 };
 enum EOption
@@ -548,6 +547,7 @@ enum EOption
     OPT_VMPU_SF,
     OPT_VMPU_SFBUF,
 #endif
+    OPT_UNLOAD,
     OPT_COUNT,
 };
 
@@ -677,17 +677,16 @@ update_serial_mpu_output()
     return err;
 }
 
-static BOOL OPLInstalled, MPUInstalled;
 static void MAIN_Cleanup()
 {
     AU_stop(&aui);
     AU_close(&aui, &fm_aui, &mpu401_aui);
-    if(OPLInstalled)
+    if(SBEMU_IOPT_ISVALID(&OPL3IOPT))
         VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
-    if(MPUInstalled)
+    if(SBEMU_IOPT_ISVALID(&MPUIOPT))
         VDPMI_Uninstall_IOPortTrap(&MPUIOPT);
 #if SBEMU_GUS
-    if(GUSInstalled)
+    if(SBEMU_IOPT_ISVALID(&MAIN_GUS_IOPT))
     {
         VDPMI_Uninstall_IOPortTrap(&MAIN_GUS_IOPT);
         VGUS_Shutdown();
@@ -729,6 +728,7 @@ int main(int argc, char* argv[])
                 printf(".\n");
             }
             ++i;
+            if((i%18) == 0) system("pause");
         }
 
         printf("\n");
@@ -920,7 +920,7 @@ int main(int argc, char* argv[])
     {
         if (!(fm_aui.fm && fm_aui.fm_port == 0x388)) {
             SBEMU_IODT *iodt = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
-            if(!(OPLInstalled=VDPMI_Install_IOPortTrap(iodt, 4, &OPL3IOPT)))
+            if(!(VDPMI_Install_IOPortTrap(iodt, 4, &OPL3IOPT)))
             {
                 MAIN_CPrintf(RED, "Error: Failed installing IO port trap for VDPMI.\n");
                 return 1;
@@ -970,7 +970,7 @@ int main(int argc, char* argv[])
 #endif
 
         for(int i = 0; i < countof(MAIN_MPUIODT); ++i) MAIN_MPUIODT[i].port = MAIN_Options[OPT_MPUADDR].value+i;
-        if(!(MPUInstalled=VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT)))
+        if(!(VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT)))
         {
             MAIN_CPrintf(RED, "Error: Failed installing MPU-401 IO port trap for VDPMI.\n");
             return 1;
@@ -1094,7 +1094,7 @@ int main(int argc, char* argv[])
     BOOL TSR_ISR = FALSE;
     for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
     {
-        #if !MAIN_INT_USE_SIGNATURE
+        #if !MAIN_TSRINT_USE_SIGNATURE
         DPMI_REG r = {0};
         r.h.ah = i;
         //DBG_DumpREG(&r);
@@ -1106,7 +1106,7 @@ int main(int argc, char* argv[])
         TSR_ISR = VDPMI_Install_RMINT_Hook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
         if(!TSR_ISR)
             break;
-        #if !MAIN_INT_USE_SIGNATURE
+        #if !MAIN_TSRINT_USE_SIGNATURE
         MAIN_ISR_DOSID = VDPMI_AllocRMMemory((sizeof(MAIN_ISR_DOSID_String)+15)>>4);
         //printf("DOSID:%x\n", MAIN_ISR_DOSID);
         DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID>>16,MAIN_ISR_DOSID&0xFFFF), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
@@ -1513,7 +1513,7 @@ void MAIN_TSR_InstallationCheck()
     int i = -1;
     for(int id = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++id)
     { //detect TSR existence
-        #if MAIN_INT_USE_SIGNATURE
+        #if MAIN_TSRINT_USE_SIGNATURE
         r.d.eax = MAIN_INTSIG1;
         r.d.edx = MAIN_INTSIG2;
         DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
@@ -1522,10 +1522,8 @@ void MAIN_TSR_InstallationCheck()
             i = id;
             r.d.eax = MAIN_INTSIG1;
             r.d.edx = MAIN_INTSIG2;
-            break;
         }
-        else
-            return; //not installed
+        break;
         #else
         r.h.ah = id;
         DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
@@ -1538,6 +1536,26 @@ void MAIN_TSR_InstallationCheck()
             break;
         }
         #endif
+    }
+
+    if(i == -1) //not installed
+    {
+        if(MAIN_Options[OPT_UNLOAD].value)
+        {
+            printf("Cannot uninstall %s, not installed.\n", PROGNAME);
+            exit(1);
+        }
+        return;
+    }
+
+    if(MAIN_Options[OPT_UNLOAD].value)
+    {
+        r.h.ah = i;
+        r.h.al = 0x03; //uninstall
+        __dpmi_get_segment_base_address(_stubinfo->ds_selector, &r.d.ebx); //share stub with TSR
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        printf("%s Unloaded.\n", PROGNAME);
+        exit(0);
     }
 
     printf("%s is active.\n", PROGNAME);
@@ -1652,18 +1670,18 @@ void MAIN_TSR_InstallationCheck()
 
 static BOOL MAIN_TSR_Interrupt()
 {
-    #if MAIN_INT_USE_SIGNATURE
+    #if MAIN_TSRINT_USE_SIGNATURE
     if((MAIN_TSRREG.d.eax&~0xF) != (MAIN_INTSIG1&~0xF) || MAIN_TSRREG.d.edx != MAIN_INTSIG2)
-        return TRUE; //chain
+        return TRUE; //chain prev
     #else
     if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
-        return TRUE; //chain    
+        return TRUE; //chain prev
     #endif
-    //DBG_Log("call tsr\n");
+
     switch(MAIN_TSRREG.h.al)
     {
         case 0x00:  //AMIS installation check
-            #if MAIN_INT_USE_SIGNATURE
+            #if MAIN_TSRINT_USE_SIGNATURE
             MAIN_TSRREG.d.eax = MAIN_INTREPLY1;
             MAIN_TSRREG.d.edx = MAIN_INTREPLY2;
             #else
@@ -1672,13 +1690,13 @@ static BOOL MAIN_TSR_Interrupt()
             MAIN_TSRREG.w.dx = (MAIN_ISR_DOSID&0xFFFF); //a real mode string buffer of identification: segment
             MAIN_TSRREG.w.di = 0; //offset
             #endif
-        return FALSE;
+        break;
         case 0x01: //query
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return FALSE;
+                break;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
             //convert string to linear addr, for the SBEMU client to access
@@ -1695,13 +1713,13 @@ static BOOL MAIN_TSR_Interrupt()
                     MAIN_Options[i].value = (uintptr_t)DPMI_L2PTR(MAIN_Options[i].value);
             }
         } //case 01
-        return FALSE;
+        break;
         case 0x02: //set
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return TRUE;
+                break;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
             CLIS();
@@ -1830,7 +1848,7 @@ static BOOL MAIN_TSR_Interrupt()
 
                 //re-install all
                 _LOG("uninstall opl, dma, sb iotraps\n");
-                if(MAIN_Options[OPT_OPL].value && OPLInstalled) VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
+                if(MAIN_Options[OPT_OPL].value) VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
                 if(MAIN_Options[OPT_MPUADDR].value && MAIN_Options[OPT_MPUCOMPORT].value) VDPMI_Uninstall_IOPortTrap(&MPUIOPT);
                 VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
 
@@ -1891,7 +1909,42 @@ static BOOL MAIN_TSR_Interrupt()
 
             STIL();
         } //case 02
-        return FALSE;
+        break;
+        case 0x03: //uninstall
+        {
+            CLIS();
+            PIC_SetIRQMask(MAIN_OriPICMask);
+            AU_stop(&aui);
+
+            VDMA_Virtualize(MAIN_Options[OPT_DMA].value, FALSE);
+            VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, FALSE);
+            VDPMI_Uninstall_RMINT_Hook(MAIN_TSR_INT);
+            VDPMI_UninstallISR(&MAIN_IntHandlePM);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_PCSPEAKER_IOPT);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_DISNEY_IOPT);
+            #if !MAIN_TSRINT_USE_SIGNATURE
+            DPMI_HighFree(MAIN_ISR_DOSID);
+            #endif
+
+            //use caller's stub
+            __dpmi_set_segment_base_address(_stubinfo->ds_selector, MAIN_TSRREG.d.ebx);
+            __dpmi_set_segment_base_address(_stubinfo->cs_selector, MAIN_TSRREG.d.ebx);
+            
+            //we are now on a int stack allcoated by go32, using __djgpp_ds_alias.
+            //in exit __djgpp_ds_alias will be freed. restore to original ds.
+            __asm__ __volatile__(
+                "movzx %0, %%eax \n\t"
+                "mov %%eax, %%ds \n\t"
+                "mov %%eax, %%es \n\t"
+                "mov %%eax, %%ss"
+                ::"m"(__djgpp_ds)
+                :"eax"
+            );
+
+            STIL();
+            exit(0); //calls pm int2f 4ch and will be handled
+        }
     }//switch
     return FALSE;
 }

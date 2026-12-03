@@ -359,10 +359,15 @@ BOOL VDPMI_Uninstall_IOPortTrap(SBEMU_IOPT* inputp iopt)
 {
     CLIS();
     SBEMU_IODT_LINK* link = (SBEMU_IODT_LINK*)iopt->memory;
-    link->prev->next = link->next;
-    if(link->next) link->next->prev = link->prev;
-    if(VDPMI_IODT_Link == link)
-        VDPMI_IODT_Link = link->prev;
+    if(link)
+    {
+        link->prev->next = link->next;
+        if(link->next) link->next->prev = link->prev;
+        if(VDPMI_IODT_Link == link)
+            VDPMI_IODT_Link = link->prev;
+    }
+    else
+        return FALSE;
     STIL();
     for(int i = 0; i < link->count; ++i)
     {
@@ -372,6 +377,7 @@ BOOL VDPMI_Uninstall_IOPortTrap(SBEMU_IOPT* inputp iopt)
     free(link->iodt);
     free(link->states);
     free(link);
+    iopt->memory = 0;
     
     if(VDPMI_IODT_header.next == NULL)
     {
@@ -764,6 +770,43 @@ BOOL VDPMI_Install_RMINT_Hook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DP
         VDPMI_PrevINTs[intno][0].offset32 = prev_handler_eip;
         VDPMI_PrevINTs[intno][1].sel = prev_handler_ds;
         VDPMI_PrevINTs[intno][1].offset32 = prev_handler_esi;
+    }
+    return result;
+}
+
+BOOL VDPMI_Uninstall_RMINT_Hook(uint32_t intno)
+{
+    BOOL result = FALSE;
+    if(!VDPMI_INT_Handlers[intno])
+        return result;
+
+    uint32_t prev_handler_cs = VDPMI_PrevINTs[intno][0].sel;
+    uint32_t prev_handler_eip = VDPMI_PrevINTs[intno][0].offset32;
+    uint32_t prev_handler_ds = VDPMI_PrevINTs[intno][1].sel;
+    uint32_t prev_handler_esi = VDPMI_PrevINTs[intno][1].offset32;
+
+    uint32_t dummy0, dummy1, dummy2, dummy3, dummy4; //cannot put input registers in clobber list, use dummy outputs
+
+    __asm__ __volatile__(
+    "movl $0x0F, %%eax \n\t" //function no.
+    "lcall *%6 \n\t"
+    "jnc 1f \n\t"
+    "movl $0x0, %0 \n\t"
+    "jmp 2f \n\t"
+    "1: movl $0x1, %0 \n\t"
+    "2: \n\t"
+    :"=a"(result), "=c"(dummy0), "=d"(dummy1), "=D"(dummy2), "=b"(dummy2), "=S"(dummy4)
+    :"m"(VDPMI_Entry), "c"(intno), "d"(prev_handler_cs), "D"(prev_handler_eip), "b"(prev_handler_ds), "S"(prev_handler_esi) //ECX, DX:EDI, BX:ESI: input
+    );
+
+    if(result)
+    {
+        VDPMI_INT_Handlers[intno] = NULL;
+        //save previous handler for chaining
+        VDPMI_PrevINTs[intno][0].sel = 0;
+        VDPMI_PrevINTs[intno][0].offset32 = 0;
+        VDPMI_PrevINTs[intno][1].sel = 0;
+        VDPMI_PrevINTs[intno][1].offset32 = 0;
     }
     return result;
 }

@@ -15,6 +15,8 @@ typedef struct SBEMU_IOPorTrap
     uint32_t memory;
 }SBEMU_IOPT;
 
+#define SBEMU_IOPT_ISVALID(SBEMU_IOPT_ptr) (!!((SBEMU_IOPT_ptr)->memory))
+
 //used internally
 typedef struct SBEMU_IODT_LINK
 {

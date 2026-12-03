@@ -27,6 +27,7 @@ BOOL VDPMI_UninstallISR(DPMI_ISR_HANDLE* handle);
 BOOL VDPMI_RaiseIRQ(uint8_t irq);
 
 //get physical addr from linear addr
+//NOT used anymore
 uint32_t VDPMI_GetPhysicalAddr(uint32_t laddr);
 
 //Virtual DMA
@@ -74,6 +75,7 @@ BOOL VDPMI_VDMA_GetRegionInfo(uint32_t vdma_handle, uint32_t* la, uint32_t *pa, 
 
 //allocate small bytes from VDPMI server
 //returns seg:off far address or 0 if failed
+//NOT used anymore
 uint32_t VDPMI_AllocRMMemory(uint32_t bytes);
 
 //the return value indicates whether to chain the INT
@@ -82,5 +84,7 @@ typedef BOOL (*VDPMI_RMINT_HOOK)();
 //install RM hook in PM without touching IVT
 //MUST be done after VDPMI_InstallISR
 BOOL VDPMI_Install_RMINT_Hook(uint32_t intno, VDPMI_RMINT_HOOK rmint_handler, DPMI_REG* preg);
+
+BOOL VDPMI_Uninstall_RMINT_Hook(uint32_t intno);
 
 #endif //_VDPMI_H_

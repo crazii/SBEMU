@@ -82,6 +82,8 @@ static __dpmi_meminfo XMS_Info;
 #include "dlmalloc.h"
 #pragma pop_macro("DEBUG")
 
+uint16_t __djgpp_ds;
+
 static void sig_handler(int signal)
 {
     _LOG("SIGNAL: %x\n", signal);
@@ -102,6 +104,8 @@ static void DPMI_InitFlat()
 
 void DPMI_Init(void)
 {
+    __djgpp_ds = _my_ds();
+    
     atexit(&DPMI_Shutdown);
     //signal(SIGINT, sig_handler);
     signal(SIGABRT, sig_handler);
@@ -132,6 +136,7 @@ static void DPMI_Shutdown(void)
         __dpmi_free_physical_address_mapping(&info);
     }
     _LOG("DPMI_Shutdown done.\n");
+    __dpmi_free_ldt_descriptor(DPMI_Selector4G);
 }
 
 uint32_t DPMI_L2P(uint32_t vaddr)
@@ -220,17 +225,20 @@ BOOL DPMI_UnmappMemory(uint32_t mappedaddr)
 
 uint32_t DPMI_DOSMalloc(uint16_t size)
 {
-    int selector = 0;
-    uint16_t segment = (uint16_t)__dpmi_allocate_dos_memory(size, &selector);
-    if(segment != -1)
-        return (selector << 16) | segment;
-    else
-        return 0;
+    DPMI_REG r = {0};
+    r.d.eax = 0x4800;
+    r.d.ebx = size;
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(0x21, &r);
+    return (r.w.flags&CPU_CFLAG) ? 0 : r.w.ax;
 }
 
 void DPMI_DOSFree(uint32_t segment)
 {
-    __dpmi_free_dos_memory((uint16_t)(segment>>16));
+    DPMI_REG r = {0};
+    r.d.eax = 0x4900;
+    r.w.es = segment;
+    DPMI_CallRealModeINT(0x21, &r);
 }
 
 uint16_t DPMI_CallRealModeRETF(DPMI_REG* reg)

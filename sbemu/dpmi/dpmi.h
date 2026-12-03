@@ -107,6 +107,12 @@ void* DPMI_L2PTR(uint32_t addr);
 
 #elif defined(__DJ2__)
 
+#include <dpmi.h>
+#include <go32.h>
+#include <stubinfo.h>
+
+extern uint16_t __djgpp_ds;
+
 //note: DJGPP use paged flat mode linear address.
 
 //convert a linear (virtual) addr to physical addr
