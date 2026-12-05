@@ -32,6 +32,8 @@
 
 #define pcibios_clear_regs(reg) pds_memset(&reg,0,sizeof(reg))
 
+uint8_t pcibios_find_pmcsr(pci_config_s* ppkey);
+
 #ifndef _MSC_VER //just to make vscode happy
 
 static uint8_t pcibios_GetBus(void)
@@ -339,6 +341,22 @@ void pcibios_enable_memmap_set_master_all(pci_config_s *ppkey)
  pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
 }
 
+uint8_t pcibios_poweron(pci_config_s *ppkey)
+{
+    uint8_t PMCSR = pcibios_find_pmcsr(ppkey);
+    if(PMCSR)
+    {
+        uint16_t w = pcibios_ReadConfig_Word(ppkey, PMCSR);
+        if(w&0x3) //power state not D0
+        {
+            pcibios_WriteConfig_Word(ppkey, PMCSR, w&~0x3); //PowerState (1:0): 00 - D0
+            pds_mdelay(10); //10ms required as minimal
+            return !(w&(1<<3)); //No_Soft_Reset
+        }
+    }
+    return 0;
+}
+
 void pcibios_enable_interrupt(pci_config_s* ppkey)
 {
  unsigned int cmd;
@@ -353,6 +371,23 @@ void pcibios_disable_interrupt(pci_config_s* ppkey)
  cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
  cmd |= (1<<10);
  pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
+}
+
+uint8_t pcibios_find_pmcsr(pci_config_s* ppkey)
+{
+    uint16_t status = pcibios_ReadConfig_Word(ppkey, PCIR_STATUS);
+    if (!(status & PCIS_CAPLIST))
+        return 0;
+    uint8_t ptr = pcibios_ReadConfig_Byte(ppkey, PCIR_CAPPTR) & ~0x03;
+    int max_hops = 48; //PCI_FIND_CAP_TTL
+    while (ptr != 0x00 && max_hops-- > 0)
+    {
+        uint8_t cap_id = pcibios_ReadConfig_Byte(ppkey, ptr);   
+        if (cap_id == PCI_CAP_PM)
+            return ptr + 0x04; // PMCSR
+        ptr = pcibios_ReadConfig_Byte(ppkey, ptr + 0x01) & 0xFC;
+    }
+    return 0;
 }
 
 //protected mode 32 call success on award 6.0 BIOS

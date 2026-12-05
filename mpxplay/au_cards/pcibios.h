@@ -73,19 +73,25 @@ typedef unsigned long    uint32_t;
 #define PCI_SET_FAILED        0x88
 #define PCI_BUFFER_SMALL    0x89
 
-#define PCIR_VID        0x00 // vendor id
+#define    PCIR_VID        0x00 // vendor id
 #define    PCIR_DID        0x02 // device id
 #define    PCIR_PCICMD        0x04 // command (read/write)
-#define PCIR_STATUS             0x06 // read status (16 bits)
+#define    PCIR_STATUS             0x06 // read status (16 bits)
 #define    PCIR_RID        0x08 // chiprev
 #define    PCIR_CCODE        0x0A
+#define    PCIR_CACHEL      0x0C //Cache Line Size 0C  Latency Timer 0D
 #define    PCIR_HEADT        0x0E // head type
 #define    PCIR_NAMBAR        0x10 // Native Audio Mixer Base Address
 #define    PCIR_NABMBAR        0x14 // Native Audio Bus Mastering Base Address
 #define    PCIR_SSVID        0x2C // subsystem id + vendor id (serial)
 #define    PCIR_SSID        0x2E // subsystem id (model)
+#define    PCIR_CAPPTR         0x34 //capability pointer
 #define    PCIR_INTR_LN        0x3C // irq number
 #define    PCIR_INTR_PIN        0x3D
+
+//status bits (PCIR_STATUS)
+#define PCIS_CAPLIST (1<<4)
+#define PCI_CAP_PM 0x01 //power management
 
 typedef struct pci_config_s{
  uint8_t bBus;
@@ -118,6 +124,7 @@ void     pcibios_enable_interrupt(pci_config_s*);
 void     pcibios_disable_interrupt(pci_config_s*);
 void     pcibios_enable_memmap_set_master(pci_config_s *);
 void     pcibios_enable_memmap_set_master_all(pci_config_s *);
+uint8_t  pcibios_poweron(pci_config_s *); //returns bool indicating whether needs restore config register, e.g. BAR,CMD,INTRLN etc.
 
 uint8_t  pcibios_AssignIRQ(pci_config_s*); //try to assign IRQ from PCI IRQ routing options.
 

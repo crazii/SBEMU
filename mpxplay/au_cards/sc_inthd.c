@@ -388,6 +388,9 @@ static void azx_single_send_cmd(struct intelhd_card_s *chip,uint32_t val)
  } else { //Immediate Commands are optional, some devices don't have it, use CORB
   static int corb_rirb_sizes[4] = {2, 16, 256, 0};
   int corbsize = corb_rirb_sizes[(azx_readw(chip, CORBSIZE)&0x3)];
+  if(!corbsize) //invalid value, incorrect BAR0 or powered down or in RESET
+    return;
+
   int corbindex = azx_readw(chip, CORBWP)&0xFF;
   do
   {
@@ -407,6 +410,9 @@ static void azx_single_send_cmd(struct intelhd_card_s *chip,uint32_t val)
   azx_writew(chip, CORBWP, corbindex);
 
   int rirbsize = corb_rirb_sizes[(azx_readw(chip, RIRBSIZE)&0x3)];
+  if(!rirbsize) //invalid value, incorrect BAR0 or powered down or in RESET
+    return;
+
   chip->rirb_index = (chip->rirb_index+1)%rirbsize; //advance to next target pointer
 
   //azx_corb_start(chip, 1); //always nofity the controller, or it will react slow
@@ -1059,9 +1065,9 @@ static unsigned int snd_ihd_mixer_init(struct intelhd_card_s *card)
   #ifdef SBEMU
   //perform a double reset incase in D3cold power state
   snd_hda_codec_write(card, card->afg_root_nodenum, 0, AC_VERB_SET_CODEC_RESET, 0);
-  pds_mdelay(10);
+  pds_mdelay(200);
   snd_hda_codec_write(card, card->afg_root_nodenum, 0, AC_VERB_SET_CODEC_RESET, 0);
-  pds_mdelay(200); //required for D3cold to D0
+  pds_mdelay(500); //200ms required for D3cold to D0
   snd_hda_codec_write(card, card->afg_root_nodenum, 0, AC_VERB_SET_POWER_STATE, 0/*d0: full power*/); 
   #endif
 
@@ -1463,12 +1469,26 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
  if(pcibios_search_devices(intelhda_devices,card->pci_dev)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
- card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
+  uint32_t p_iobase;
+ p_iobase = card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
  if(card->iobase&0x1) // we handle memory mapping only
   card->iobase=0;
  if(!card->iobase)
   goto err_adetect;
  card->iobase&=0xfffffff8;
+
+ uint8_t irq = pcibios_ReadConfig_Byte(card->pci_dev, PCIR_INTR_LN);
+ uint16_t cmd = pcibios_ReadConfig_Word(card->pci_dev, PCIR_PCICMD);
+ uint16_t cacheline_latency = pcibios_ReadConfig_Word(card->pci_dev, PCIR_CACHEL);
+
+ if(pcibios_poweron(card->pci_dev)) //needs restore pci registers
+ {
+  pcibios_WriteConfig_Dword(card->pci_dev, PCIR_NAMBAR, p_iobase);
+  pcibios_WriteConfig_Byte(card->pci_dev, PCIR_INTR_LN, irq);
+  pcibios_WriteConfig_Word(card->pci_dev, PCIR_CACHEL, cacheline_latency);
+  pcibios_WriteConfig_Word(card->pci_dev, PCIR_PCICMD, cmd);
+ }
+
  card->iobase = pds_dpmi_map_physical_memory(card->iobase,16384);
  if(!card->iobase)
   goto err_adetect;
@@ -1481,7 +1501,7 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
 
  aui->card_DMABUFF=card->pcmout_buffer;
 #ifdef SBEMU
- aui->card_irq = pcibios_ReadConfig_Byte(card->pci_dev, PCIR_INTR_LN);
+ aui->card_irq = irq;
  aui->card_pci_dev = card->pci_dev;
  aui->card_samples_per_int = AZX_PERIOD_SIZE / 4;
 #endif
