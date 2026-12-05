@@ -1479,10 +1479,10 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
  {
   uint8_t pci_cfg_regs[4096];
   int PCIe = pcibios_is_express(card->pci_dev);
-  pcibios_save_config(card->pci_dev, pci_cfg_regs, PCIe  ? 4096 : 256);
+  pcibios_save_config(card->pci_dev, pci_cfg_regs, PCIe ? 4096 : 256);
 
   if(pcibios_poweron(card->pci_dev)) //needs restore pci registers?
-    pcibios_load_config(card->pci_dev, pci_cfg_regs, PCIe  ? 4096 : 256);
+    pcibios_load_config(card->pci_dev, pci_cfg_regs, PCIe ? 4096 : 256);
  }
  
  card->iobase = pds_dpmi_map_physical_memory(card->iobase,16384);
