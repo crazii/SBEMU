@@ -1914,7 +1914,7 @@ void MAIN_TSR_InstallationCheck()
     DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
     if((r.w.flags&CPU_CFLAG))
     {
-        MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
+        MAIN_CPrintf(RED, "Failed to get %s TSR information.\n", PROGNAME);
         exit(-1);
     }
 
