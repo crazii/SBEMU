@@ -92,6 +92,7 @@ typedef unsigned long    uint32_t;
 //status bits (PCIR_STATUS)
 #define PCIS_CAPLIST (1<<4)
 #define PCI_CAP_PM 0x01 //power management
+#define PCI_CAP_EXP 0x10 //PCIe
 
 typedef struct pci_config_s{
  uint8_t bBus;
@@ -125,6 +126,9 @@ void     pcibios_disable_interrupt(pci_config_s*);
 void     pcibios_enable_memmap_set_master(pci_config_s *);
 void     pcibios_enable_memmap_set_master_all(pci_config_s *);
 uint8_t  pcibios_poweron(pci_config_s *); //returns bool indicating whether needs restore config register, e.g. BAR,CMD,INTRLN etc.
+uint8_t  pcibios_is_express(pci_config_s *);
+void     pcibios_save_config(pci_config_s *, void* buff, int size);
+void     pcibios_load_config(pci_config_s *, const void* buff, int size);
 
 uint8_t  pcibios_AssignIRQ(pci_config_s*); //try to assign IRQ from PCI IRQ routing options.
 

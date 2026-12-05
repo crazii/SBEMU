@@ -5,8 +5,13 @@
 
 //client mode drvier for VDPMI
 
-//return result
-#define DPMI_DRVF_SKIPVM  0x80000000L //skip passing to client
+//irq handler returned in EAX
+//skip passing IRQ to vm
+#define VDPMI_DRVF_SKIPVM 0x80000000L
+
+//DPMI server event in EAX
+#define VDPMI_EVT_ACTIVATE 0x00000001L
+#define VDPMI_EVT_DEACTIVATE 0x00000000L
 
 BOOL VDPMI_Detect();
 
@@ -20,7 +25,7 @@ void VDPMI_UntrappedIO_Write(uint16_t port, uint8_t value);
 uint8_t VDPMI_UntrappedIO_Read(uint16_t port);
 
 //install client mode driver
-BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), DPMI_ISR_HANDLE* handle);
+BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), void(*evt_handler)(int), DPMI_ISR_HANDLE* handle);
 BOOL VDPMI_UninstallISR(DPMI_ISR_HANDLE* handle);
 
 //raise virq

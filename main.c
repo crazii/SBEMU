@@ -87,7 +87,7 @@ static const uint32_t AUI_STOP_DELAY = 128; //delay of interrupt count to stop s
 static uint32_t aui_stop_delay;
 
 #define MAIN_PCM_SAMPLESIZE 16384
-
+static uint8_t MAIN_PCI_CONFIG[4096];
 static int16_t MAIN_OPLPCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCMResample[MAIN_PCM_SAMPLESIZE];
@@ -105,6 +105,7 @@ SBEMU_EXTFUNS MAIN_SbemuExtFun;
 
 static void MAIN_Interrupt();
 static void MAIN_InterruptPM(unsigned esp, unsigned ss);
+static void MAIN_EventHandler(int evt);
 
 #if MAIN_TSRINT_USE_SIGNATURE
 #define MAIN_TSR_INT 0x2D   //AMIS multiplex. this is a non-std installation check without using string ids, but uses 2 dword registers
@@ -1032,7 +1033,7 @@ int main(int argc, char* argv[])
     if(MAIN_Options[OPT_OPL].value)
         OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart); //aui.freq_card available after AU_setrate
 
-    BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_IntHandlePM);
+    BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_EventHandler, &MAIN_IntHandlePM);
 
 #if SBEMU_GUS
     if(MAIN_Options[OPT_GUS].value)
@@ -1156,10 +1157,28 @@ static void MAIN_InterruptPM(unsigned esp, unsigned ss)
         MAIN_Interrupt();
         RESETIF();
 
-        retval = DPMI_DRVF_SKIPVM; //processed, don't pass to vm.
-        PIC_SendSpeficicEOI(aui.card_irq); //some BIOS driver doesn't works well if not sending EOI, there's extra check for EOI in DPMI_RMISR_ChainedWrapper
+        retval = VDPMI_DRVF_SKIPVM; //processed, don't pass to vm.
+        PIC_SendSpeficicEOI(aui.card_irq);
     }
     _go32_dpmi_set_iret_eax(retval, esp, ss);
+}
+
+static void MAIN_EventHandler(int evt)
+{
+    if(evt == VDPMI_EVT_DEACTIVATE) //DPMI deactivation (e.g. Windows startup)
+    {
+        AU_stop(&aui); //terminate any possible delayed stop
+        pcibios_disable_interrupt(aui.card_pci_dev);
+        PIC_SetIRQMask(MAIN_OriPICMask);
+        aui_started = FALSE;
+        
+        pcibios_save_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256);
+    }
+    else if(evt == VDPMI_EVT_ACTIVATE)
+    {
+        pcibios_poweron(aui.card_pci_dev);
+        pcibios_load_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256);
+    }
 }
 
 static void MAIN_Interrupt()

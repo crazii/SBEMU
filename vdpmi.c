@@ -246,7 +246,7 @@ static BOOL VDPMI_SetPortTrap(uint16_t port, BOOL trapped)
     return result;
 }
 
-static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)())
+static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)(), nullable void(*evt_handler)(int))
 {
     BOOL result = 0;
     __asm__ __volatile__(
@@ -254,6 +254,7 @@ static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)())
                                 //cs
     "movzxb %2, %%ecx \n\t"     //ecx=irq
                                 //cs:edx=handler
+                                //cs:ebx=evt handler
     "lcall *%1 \n\t"
     "jnc 1f \n\t"
     "xor %0, %0 \n\t"
@@ -261,7 +262,7 @@ static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)())
     "1: movl $0x1, %0 \n\t"
     "2: \n\t"
     :"=a"(result)
-    :"m"(VDPMI_Entry),"c"(irq),"d"(irqhandler)
+    :"m"(VDPMI_Entry),"c"(irq),"d"(irqhandler),"b"(evt_handler)
     :
     );
     return result;
@@ -423,14 +424,14 @@ uint8_t VDPMI_UntrappedIO_Read(uint16_t port)
 void UntrappedIO_OUT(uint16_t port, uint8_t value) __attribute__((alias("VDPMI_UntrappedIO_Write")));
 uint8_t UntrappedIO_IN(uint16_t port) __attribute__((alias("VDPMI_UntrappedIO_Read")));
 
-BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), DPMI_ISR_HANDLE* handle)
+BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), void(*evt_handler)(int), DPMI_ISR_HANDLE* handle)
 {
     _go32_dpmi_seginfo go32pa;
     go32pa.pm_selector = (uint16_t)_my_cs();
     go32pa.pm_offset = (uintptr_t)irqhandler;
     if( _go32_dpmi_allocate_iret_wrapper(&go32pa) != 0)
         return FALSE;
-    BOOL result = VDPMI_InstallDriver(irq, (void(*)())go32pa.pm_offset);
+    BOOL result = VDPMI_InstallDriver(irq, (void(*)())go32pa.pm_offset, evt_handler);
     if(!result)
         _go32_dpmi_free_iret_wrapper(&go32pa);
     
@@ -442,7 +443,7 @@ BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), DPMI_ISR_HANDLE* handle)
 
 BOOL VDPMI_UninstallISR(DPMI_ISR_HANDLE* handle)
 {
-    BOOL result = VDPMI_InstallDriver(handle->n, NULL);
+    BOOL result = VDPMI_InstallDriver(handle->n, NULL, NULL);
     if(result)
     {
         _go32_dpmi_seginfo go32pa;

@@ -357,6 +357,35 @@ uint8_t pcibios_poweron(pci_config_s *ppkey)
     return 0;
 }
 
+uint8_t pcibios_is_express(pci_config_s *ppkey)
+{
+    uint16_t status = pcibios_ReadConfig_Word(ppkey, PCIR_STATUS);
+    if (!(status & PCIS_CAPLIST))
+        return 0;
+    uint8_t ptr = pcibios_ReadConfig_Byte(ppkey, PCIR_CAPPTR) & ~0x03;
+    int max_hops = 48; //PCI_FIND_CAP_TTL
+    while (ptr != 0x00 && max_hops-- > 0)
+    {
+        uint8_t cap_id = pcibios_ReadConfig_Byte(ppkey, ptr);   
+        if (cap_id == PCI_CAP_EXP)
+            return 1;
+        ptr = pcibios_ReadConfig_Byte(ppkey, ptr + 0x01) & 0xFC;
+    }
+    return 0;
+}
+
+void pcibios_save_config(pci_config_s *ppkey, void* buff, int size)
+{
+    for(int i = 0; i < size/4; ++i)
+        ((uint32_t*)buff)[i] = pcibios_ReadConfig_Dword(ppkey, i*4);
+}
+
+void pcibios_load_config(pci_config_s *ppkey, const void* buff, int size)
+{
+    for(int i = 0; i < size/4; ++i)
+        pcibios_WriteConfig_Dword(ppkey, i*4, ((const uint32_t*)buff)[i]);
+}
+
 void pcibios_enable_interrupt(pci_config_s* ppkey)
 {
  unsigned int cmd;
