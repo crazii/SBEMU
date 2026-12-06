@@ -1178,6 +1178,24 @@ static void MAIN_EventHandler(int evt)
     {
         pcibios_poweron(aui.card_pci_dev);
         pcibios_load_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256); //this is a dirty hack and breaks W1C regs
+        FPUSS_INT();
+        AU_close(&aui, &fm_aui, &mpu401_aui);
+        memset(&aui, 0, sizeof(aui));
+        memset(&fm_aui, 0, sizeof(fm_aui));
+        memset(&mpu401_aui, 0, sizeof(mpu401_aui));
+        aui.card_select_config = MAIN_Options[OPT_OUTPUT].value;
+        aui.card_select_index =  MAIN_Options[OPT_SC].value;
+        aui.card_controlbits |= AUINFOS_CARDCNTRLBIT_SILENT; //don't print anything in interrupt
+        AU_init(&aui, &fm_aui, &mpu401_aui);
+        AU_ini_interrupts(&aui);
+        AU_setmixer_init(&aui);
+        AU_setmixer_outs(&aui, MIXER_SETMODE_ABSOLUTE, 100);
+        AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
+        int samplerate = MAIN_Options[OPT_RATE].value;
+        mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
+        AU_setrate(&aui, &adi);
+        AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
+        FPUSR_INT();
     }
 }
 

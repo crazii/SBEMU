@@ -302,10 +302,10 @@ BOOL VDPMI_Detect()
         *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
 
         opcodes = (uint8_t*)&DPMI_EVT_Wrapper;
-        //mov eax, 0x4321ABCD
-        assert(opcodes[0] == 0xB8);
+        //mov edx, 0x4321ABCD
+        assert(opcodes[0] == 0xBA);
         assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
-        //mov eax, imm of DS
+        //mov edx, imm of DS
         *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
     }
 
@@ -828,7 +828,7 @@ static void __attribute__((naked)) DPMI_EVT_Wrapper()
 {
     //change ds,es
     __asm__ __volatile__(
-        "movl $0x4321ABCD, %%eax\n\t" //will be patched by VDPMI_Detect
+        "movl $0x4321ABCD, %%edx\n\t" //will be patched by VDPMI_Detect
         "mov %%edx, %%ds \n\t"
         "mov %%edx, %%es \n\t"
         :::"edx"
@@ -839,14 +839,14 @@ static void __attribute__((naked)) DPMI_EVT_Wrapper()
     "movl %0, %%ecx \n\t"
     "incl %0 \n\t"
     "shl $0x3, %%ecx \n\t" //sizeof(SBEMU_FARPTR)
-    "movl %%esp, %%ebx \n\t"
+    "movl %%esp, %%edx \n\t"
     "mov %%ss, %%edi \n\t"
     "lss %1(%%ecx), %%esp \n\t"
     "pushl %%edi \n\t"
-    "pushl %%ebx \n\t"
+    "pushl %%edx \n\t"
     :"+m"(VDPMI_NestedCBCount)
     :"m"(VDPMI_Stack)
-    :"ebx","ecx", "edi","memory"
+    :"ecx","edx", "edi","memory"
     );
 
     uint32_t evt, irq;
@@ -855,7 +855,10 @@ static void __attribute__((naked)) DPMI_EVT_Wrapper()
     :"=a"(evt),"=b"(irq)
     );
 
-    VDPMI_EVT_Handlers[irq](evt);
+    {
+        if(VDPMI_EVT_Handlers[irq])
+            VDPMI_EVT_Handlers[irq](evt);
+    }
 
     __asm__ __volatile__(
         "decl %0 \n\t"
