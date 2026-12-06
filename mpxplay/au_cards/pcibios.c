@@ -341,6 +341,22 @@ void pcibios_enable_memmap_set_master_all(pci_config_s *ppkey)
  pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
 }
 
+void pcibios_enable_interrupt(pci_config_s* ppkey)
+{
+ unsigned int cmd;
+ cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
+ cmd &= ~(1<<10);
+ pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
+}
+
+void pcibios_disable_interrupt(pci_config_s* ppkey)
+{
+ unsigned int cmd;
+ cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
+ cmd |= (1<<10);
+ pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
+}
+
 uint8_t pcibios_poweron(pci_config_s *ppkey)
 {
     uint8_t PMCSR = pcibios_find_pmcsr(ppkey);
@@ -349,9 +365,38 @@ uint8_t pcibios_poweron(pci_config_s *ppkey)
         uint16_t w = pcibios_ReadConfig_Word(ppkey, PMCSR);
         if(w&0x3) //power state not D0
         {
+            #if 0
+            uint32_t iobase = pcibios_ReadConfig_Dword(ppkey, PCIR_NAMBAR);
+            uint8_t irq = pcibios_ReadConfig_Byte(ppkey, PCIR_INTR_LN);
+            uint16_t cmd = pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
+            uint16_t cacheline_latency = pcibios_ReadConfig_Word(ppkey, PCIR_CACHEL);
+            #else
+            uint8_t pci_cfg_regs[4096];
+            int PCIe = pcibios_is_express(ppkey);
+            pcibios_save_config(ppkey, pci_cfg_regs, PCIe ? 4096 : 256);
+            #endif
+
             pcibios_WriteConfig_Word(ppkey, PMCSR, w&~0x3); //PowerState (1:0): 00 - D0
-            pds_mdelay(10); //10ms required as minimal
-            return !(w&(1<<3)); //No_Soft_Reset
+            int timeout = 5;
+
+            do {
+                pds_mdelay(10); //10ms required as minimal                
+            } while((pcibios_ReadConfig_Word(ppkey, PMCSR)&0x03) && --timeout);
+
+            if((pcibios_ReadConfig_Word(ppkey, PMCSR)&0x03)) return 0;
+
+            //if(!(w&(1<<3))) //No_Soft_Reset
+            {
+                #if 0
+                pcibios_WriteConfig_Dword(ppkey, PCIR_NAMBAR, iobase);
+                pcibios_WriteConfig_Byte(ppkey, PCIR_INTR_LN, irq);
+                pcibios_WriteConfig_Word(ppkey, PCIR_CACHEL, cacheline_latency);
+                pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
+                #else
+                pcibios_load_config(ppkey, pci_cfg_regs, PCIe ? 4096 : 256);
+                #endif
+            }
+            return 1;
         }
     }
     return 0;
@@ -378,6 +423,12 @@ void pcibios_save_config(pci_config_s *ppkey, void* buff, int size)
 {
     for(int i = 0; i < size/4; ++i)
         ((uint32_t*)buff)[i] = pcibios_ReadConfig_Dword(ppkey, i*4);
+    uint8_t PMCSR = pcibios_find_pmcsr(ppkey); //keep power on
+    if(PMCSR)
+    {
+        uint16_t w = pcibios_ReadConfig_Word(ppkey, PMCSR);
+        *((uint16_t*)((uint8_t*)buff+PMCSR)) = w&~0x3;
+    }
 }
 
 void pcibios_load_config(pci_config_s *ppkey, const void* buff, int size)
@@ -386,19 +437,11 @@ void pcibios_load_config(pci_config_s *ppkey, const void* buff, int size)
         pcibios_WriteConfig_Dword(ppkey, i*4, ((const uint32_t*)buff)[i]);
 }
 
-void pcibios_enable_interrupt(pci_config_s* ppkey)
+void pcibios_disable_memmap(pci_config_s *ppkey)
 {
  unsigned int cmd;
  cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
- cmd &= ~(1<<10);
- pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
-}
-
-void pcibios_disable_interrupt(pci_config_s* ppkey)
-{
- unsigned int cmd;
- cmd=pcibios_ReadConfig_Word(ppkey, PCIR_PCICMD);
- cmd |= (1<<10);
+ cmd&=~0x02;
  pcibios_WriteConfig_Word(ppkey, PCIR_PCICMD, cmd);
 }
 

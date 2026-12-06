@@ -129,6 +129,7 @@ uint8_t  pcibios_poweron(pci_config_s *); //returns bool indicating whether need
 uint8_t  pcibios_is_express(pci_config_s *);
 void     pcibios_save_config(pci_config_s *, void* buff, int size);
 void     pcibios_load_config(pci_config_s *, const void* buff, int size);
+void     pcibios_disable_memmap(pci_config_s *);
 
 uint8_t  pcibios_AssignIRQ(pci_config_s*); //try to assign IRQ from PCI IRQ routing options.
 

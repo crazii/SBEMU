@@ -81,6 +81,7 @@ struct intelhd_card_s
  unsigned long supported_max_freq;
  unsigned int  supported_max_bits;
  unsigned int  config_select;
+ unsigned long  iobase_p;
 };
 
 struct codec_vendor_list_s{
@@ -251,6 +252,10 @@ static void azx_corb_init(struct intelhd_card_s *chip)  // setup CORB command DM
   azx_writew(chip, RINTCNT, 1); //1 response for one interrupt each time
   azx_writew(chip, RIRBWP, RIRBWPRST); //reset rirb write ptr, no need to confirm
   azx_writew(chip, CORBWP, 0);
+  if((azx_readw(chip, CORBSIZE)&0x3) == 0x3)
+    azx_writew(chip, CORBSIZE, 0);
+  if((azx_readw(chip, RIRBSIZE)&0x3) == 0x3)
+    azx_writew(chip, RIRBSIZE, 0);
   chip->rirb_index = 0;
 
   azx_writew(chip, CORBRP, CORBRPRST); //reset corb read ptr
@@ -1439,13 +1444,14 @@ static void INTELHD_card_info(struct mpxplay_audioout_info_s *aui)
 {
  struct intelhd_card_s *card=aui->card_private_data;
  char sout[100];
- sprintf(sout,"Intel HDA: %s (%4.4X%4.4X) -> %s (%8.8X) (max %dkHz/%dbit%s/%dch)",
+ sprintf(sout,"Intel HDA: %s (%4.4X%4.4X) -> %s (%8.8X) (max %dkHz/%dbit%s/%dch) IOBASE=%x",
          card->pci_dev->device_name,
          (long)card->pci_dev->vendor_id,(long)card->pci_dev->device_id,
          ihd_search_vendorname(card->codec_vendor_id>>16),card->codec_vendor_id,
          (card->supported_max_freq/1000),card->supported_max_bits,
          ((card->supported_formats==0xffffffff)? "?":""),
-         min(INTHD_MAX_CHANNELS,PCM_MAX_CHANNELS)
+         min(INTHD_MAX_CHANNELS,PCM_MAX_CHANNELS),
+         card->iobase_p
          );
  pds_textdisplay_printf(sout);
 }
@@ -1469,27 +1475,27 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
  if(pcibios_search_devices(intelhda_devices,card->pci_dev)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
- card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
+ pcibios_poweron(card->pci_dev);
+
+ //force 32bit, skip checking (iobase&0x3)==2
+ pcibios_disable_memmap(card->pci_dev); //disable mmio before changing PCIR_NABMBAR
+ pcibios_WriteConfig_Dword(card->pci_dev, PCIR_NABMBAR, 0);
+ 
+ card->iobase_p = card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
  if(card->iobase&0x1) // we handle memory mapping only
   card->iobase=0;
  if(!card->iobase)
   goto err_adetect;
  card->iobase&=0xfffffff8;
 
- {
-  uint8_t pci_cfg_regs[4096];
-  int PCIe = pcibios_is_express(card->pci_dev);
-  pcibios_save_config(card->pci_dev, pci_cfg_regs, PCIe ? 4096 : 256);
-
-  if(pcibios_poweron(card->pci_dev)) //needs restore pci registers?
-    pcibios_load_config(card->pci_dev, pci_cfg_regs, PCIe ? 4096 : 256);
- }
- 
  card->iobase = pds_dpmi_map_physical_memory(card->iobase,16384);
  if(!card->iobase)
   goto err_adetect;
  if(aui->card_select_config>=0)
   card->config_select=aui->card_select_config;
+ 
+ //snd_ihd_buffer_init() also performs IO, enable early
+ pcibios_enable_memmap_set_master(card->pci_dev);
 
  card->board_driver_type=card->pci_dev->device_type;
  if(!snd_ihd_buffer_init(aui,card))
