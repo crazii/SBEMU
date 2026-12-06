@@ -55,9 +55,11 @@ static VDPMI_VDMA_CB VDPMI_VDMA_Callbacks[8];
 static SBEMU_FARPTR VDPMI_PrevINTs[256][2];
 //installed int handlers
 static VDPMI_RMINT_HOOK VDPMI_INT_Handlers[256];
+static VDPMI_EVT_HANDLER VDPMI_EVT_Handlers[16];
 
 static void __attribute__((naked)) DPMI_VDMA_CB_Wrapper();
 static void __attribute__((naked)) DPMI_INT_Wrapper();
+static void __attribute__((naked)) DPMI_EVT_Wrapper();
 
 static uint16_t VDPMI_GetDS()
 {
@@ -246,7 +248,7 @@ static BOOL VDPMI_SetPortTrap(uint16_t port, BOOL trapped)
     return result;
 }
 
-static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)(), nullable void(*evt_handler)(int))
+static BOOL VDPMI_InstallDriver(uint8_t irq, void(*irqhandler)(), nullable void(*evt_handler)())
 {
     BOOL result = 0;
     __asm__ __volatile__(
@@ -297,6 +299,13 @@ BOOL VDPMI_Detect()
         assert(opcodes[0] == 0xBA);
         assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
         //mov edx, imm of DS
+        *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
+
+        opcodes = (uint8_t*)&DPMI_EVT_Wrapper;
+        //mov eax, 0x4321ABCD
+        assert(opcodes[0] == 0xB8);
+        assert( *(uint32_t*)&opcodes[1] == 0x4321ABCD );
+        //mov eax, imm of DS
         *(uint32_t*)&opcodes[1] = VDPMI_GetDS();
     }
 
@@ -424,20 +433,23 @@ uint8_t VDPMI_UntrappedIO_Read(uint16_t port)
 void UntrappedIO_OUT(uint16_t port, uint8_t value) __attribute__((alias("VDPMI_UntrappedIO_Write")));
 uint8_t UntrappedIO_IN(uint16_t port) __attribute__((alias("VDPMI_UntrappedIO_Read")));
 
-BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), void(*evt_handler)(int), DPMI_ISR_HANDLE* handle)
+BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), VDPMI_EVT_HANDLER evt_handler, DPMI_ISR_HANDLE* handle)
 {
     _go32_dpmi_seginfo go32pa;
     go32pa.pm_selector = (uint16_t)_my_cs();
     go32pa.pm_offset = (uintptr_t)irqhandler;
     if( _go32_dpmi_allocate_iret_wrapper(&go32pa) != 0)
         return FALSE;
-    BOOL result = VDPMI_InstallDriver(irq, (void(*)())go32pa.pm_offset, evt_handler);
+    BOOL result = VDPMI_InstallDriver(irq, (void(*)())go32pa.pm_offset, DPMI_EVT_Wrapper);
     if(!result)
         _go32_dpmi_free_iret_wrapper(&go32pa);
-    
-    handle->n = irq;
-    handle->wrapper_cs = go32pa.pm_selector;
-    handle->wrapper_offset = go32pa.pm_offset;
+    else
+    {
+        VDPMI_EVT_Handlers[irq] = evt_handler;
+        handle->n = irq;
+        handle->wrapper_cs = go32pa.pm_selector;
+        handle->wrapper_offset = go32pa.pm_offset;
+    }
     return result;
 }
 
@@ -810,4 +822,46 @@ BOOL VDPMI_Uninstall_RMINT_Hook(uint32_t intno)
         VDPMI_PrevINTs[intno][1].offset32 = 0;
     }
     return result;
+}
+
+static void __attribute__((naked)) DPMI_EVT_Wrapper()
+{
+    //change ds,es
+    __asm__ __volatile__(
+        "movl $0x4321ABCD, %%eax\n\t" //will be patched by VDPMI_Detect
+        "mov %%edx, %%ds \n\t"
+        "mov %%edx, %%es \n\t"
+        :::"edx"
+    );
+
+    //switch to local stack from locked pm stack
+    __asm__ __volatile__(
+    "movl %0, %%ecx \n\t"
+    "incl %0 \n\t"
+    "shl $0x3, %%ecx \n\t" //sizeof(SBEMU_FARPTR)
+    "movl %%esp, %%ebx \n\t"
+    "mov %%ss, %%edi \n\t"
+    "lss %1(%%ecx), %%esp \n\t"
+    "pushl %%edi \n\t"
+    "pushl %%ebx \n\t"
+    :"+m"(VDPMI_NestedCBCount)
+    :"m"(VDPMI_Stack)
+    :"ebx","ecx", "edi","memory"
+    );
+
+    uint32_t evt, irq;
+    __asm__ __volatile__(
+    "nop"
+    :"=a"(evt),"=b"(irq)
+    );
+
+    VDPMI_EVT_Handlers[irq](evt);
+
+    __asm__ __volatile__(
+        "decl %0 \n\t"
+        "lss %%ss:(%%esp), %%esp \n\t" 
+        //RETF
+        "lret\n\t"
+        :"+m"(VDPMI_NestedCBCount)
+    ); //restore stack
 }

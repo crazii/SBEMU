@@ -25,7 +25,9 @@ void VDPMI_UntrappedIO_Write(uint16_t port, uint8_t value);
 uint8_t VDPMI_UntrappedIO_Read(uint16_t port);
 
 //install client mode driver
-BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), void(*evt_handler)(int), DPMI_ISR_HANDLE* handle);
+typedef void(*VDPMI_EVT_HANDLER)(int);
+
+BOOL VDPMI_InstallISR(uint8_t irq, void(*irqhandler)(), VDPMI_EVT_HANDLER evt_handler, DPMI_ISR_HANDLE* handle);
 BOOL VDPMI_UninstallISR(DPMI_ISR_HANDLE* handle);
 
 //raise virq

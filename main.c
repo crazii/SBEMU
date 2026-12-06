@@ -1171,13 +1171,13 @@ static void MAIN_EventHandler(int evt)
         pcibios_disable_interrupt(aui.card_pci_dev);
         PIC_SetIRQMask(MAIN_OriPICMask);
         aui_started = FALSE;
-        
+
         pcibios_save_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256);
     }
     else if(evt == VDPMI_EVT_ACTIVATE)
     {
         pcibios_poweron(aui.card_pci_dev);
-        pcibios_load_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256);
+        pcibios_load_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256); //this is a dirty hack and breaks W1C regs
     }
 }
 
