@@ -252,10 +252,6 @@ static void azx_corb_init(struct intelhd_card_s *chip)  // setup CORB command DM
   azx_writew(chip, RINTCNT, 1); //1 response for one interrupt each time
   azx_writew(chip, RIRBWP, RIRBWPRST); //reset rirb write ptr, no need to confirm
   azx_writew(chip, CORBWP, 0);
-  if((azx_readw(chip, CORBSIZE)&0x3) == 0x3)
-    azx_writew(chip, CORBSIZE, 0);
-  if((azx_readw(chip, RIRBSIZE)&0x3) == 0x3)
-    azx_writew(chip, RIRBSIZE, 0);
   chip->rirb_index = 0;
 
   azx_writew(chip, CORBRP, CORBRPRST); //reset corb read ptr
@@ -1476,10 +1472,6 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
   goto err_adetect;
 
  pcibios_poweron(card->pci_dev);
-
- //force 32bit, skip checking (iobase&0x3)==2
- pcibios_disable_memmap(card->pci_dev); //disable mmio before changing PCIR_NABMBAR
- pcibios_WriteConfig_Dword(card->pci_dev, PCIR_NABMBAR, 0);
  
  card->iobase_p = card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
  if(card->iobase&0x1) // we handle memory mapping only
