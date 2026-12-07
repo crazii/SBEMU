@@ -13,6 +13,10 @@
 #include <vdma.h>
 #include <sbemu.h>
 #include <vmpu.h>
+#include <vgus.h>
+#include <vdisney.h>
+#include <vpcspeaker.h>
+#include <fpus.h>
 #include "vdpmi.h"
 #include "serial.h"
 #include "utility.h"
@@ -23,18 +27,18 @@
 extern void _go32_dpmi_set_iret_eax(unsigned val, unsigned esp, unsigned ss);
 extern unsigned int _go32_dpmi_get_eax(unsigned esp, unsigned ss);
 
-static const char *
-PROGNAME = "SBEMU";
+#define PROGNAME "SBEMU"
 
 static BOOL MAIN_TSRed;
 
 #ifndef MAIN_SBEMU_VER
-#define MAIN_SBEMU_VER "1.0 beta6"
+#define MAIN_SBEMU_VER "1.0 beta7"
 #endif
 
 #define MAIN_PCM_RESAMPLE_INTERPOLATION 0 //causing slight noises, don't enable
 #define MAIN_VMPU_HDPMI_MEMFIX 1 //workaround hdpmi bug that a TSR allocated memory being treated as primary client's, also better by avoiding DPMI memory fragments
                             //details on '_freeclientmemory' at I31MEM.ASM of HDPMI.
+#define MAIN_TSRINT_USE_SIGNATURE 1 //use signature number for tsr int instead of rm strings to avoid memory usage
 
 //we can enable IF but VIF cannot be enabled because we don't know if current vm is safe for (virtual) interrupts,
 //and the primary client's rm stack will be used for rm ints and it is not safe when VIF=0.
@@ -48,9 +52,6 @@ static BOOL MAIN_TSRed;
 #define SETIF() 
 #define RESETIF() 
 #endif
-
-#define MAIN_TSR_INT 0x2D   //AMIS multiplex. TODO: 0x2F?
-#define MAIN_TSR_INTSTART_ID 0x01 //start id
 
 #if SBEMU_VMPU 
 
@@ -81,45 +82,56 @@ static void* VMPU_Mem; //pre-alloc mem. this works because free() does not retur
 static mpxplay_audioout_info_s aui = {0};
 static mpxplay_audioout_info_s fm_aui = {0};
 static mpxplay_audioout_info_s mpu401_aui = {0};
+static BOOL aui_started;
+static const uint32_t AUI_STOP_DELAY = 128; //delay of interrupt count to stop sound card
+static uint32_t aui_stop_delay;
 
 #define MAIN_PCM_SAMPLESIZE 16384
-
+static uint8_t MAIN_PCI_CONFIG[4096];
 static int16_t MAIN_OPLPCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCM[MAIN_PCM_SAMPLESIZE];
 static int16_t MAIN_PCMResample[MAIN_PCM_SAMPLESIZE];
-static int16_t MAIN_LastResample[SBEMU_CHANNELS];
 #if MAIN_PCM_RESAMPLE_INTERPOLATION
+static int16_t MAIN_LastResample[SBEMU_CHANNELS];
 static int MAIN_LastSBRate = 0;
 #endif
 
 static DPMI_ISR_HANDLE MAIN_IntHandlePM;
-static DPMI_ISR_HANDLE MAIN_IntHandleRM;
 static DPMI_REG MAIN_RMIntREG;
-static uint32_t MAIN_DMA_Addr = 0;
-static uint32_t MAIN_DMA_Size = 0;
-static uint32_t MAIN_DMA_MappedAddr = 0;
-static BOOL     MAIN_DMA_Mapped;
 static uint8_t MAIN_VDPMI_Present = 0;
+static uint32_t MAIN_OriPICMask;
 
 SBEMU_EXTFUNS MAIN_SbemuExtFun;
 
 static void MAIN_Interrupt();
 static void MAIN_InterruptPM(unsigned esp, unsigned ss);
+static void MAIN_EventHandler(int evt);
 
+#if MAIN_TSRINT_USE_SIGNATURE
+#define MAIN_TSR_INT 0x2D   //AMIS multiplex. this is a non-std installation check without using string ids, but uses 2 dword registers
+#define MAIN_TSR_INTSTART_ID 0xFF
+#define MAIN_INTSIG1 0x5BE0FF00UL
+#define MAIN_INTSIG2 0x4D454253UL
+#define MAIN_INTREPLY1 0x5BE0A5A5
+#define MAIN_INTREPLY2 0x534559
+#else
+#define MAIN_TSR_INT 0x2D   //AMIS multiplex. TODO: 0x2F?
+#define MAIN_TSR_INTSTART_ID 0x01 //start id
+static uint32_t MAIN_ISR_DOSID;
+static const char MAIN_ISR_DOSID_String[] = "Crazii  SBEMU   Sound Blaster emulation on AC97"; //8:8:asciiz
+#endif
 static DPMI_ISR_HANDLE MAIN_TSRIntHandle;
 static DPMI_REG MAIN_TSRREG;
 static uint32_t MAIN_TSR_INT_FNO = MAIN_TSR_INTSTART_ID;
-static uint32_t MAIN_ISR_DOSID;
-static const char MAIN_ISR_DOSID_String[] = "Crazii  SBEMU   Sound Blaster emulation on AC97"; //8:8:asciiz
 static void MAIN_TSR_InstallationCheck();
-static void MAIN_TSR_Interrupt();
+static BOOL MAIN_TSR_Interrupt();
 
 #define HW_FM_HANDLER(n) do {\
   if (fm_aui.fm) {                                                      \
     if (out) {                                                          \
       if (fm_aui.card_handler->card_fm_write) {                         \
         fm_aui.card_handler->card_fm_write(&fm_aui, n, (uint8_t)(val & 0xff)); \
-        return val;                                                     \
+        return 0;                                                     \
       }                                                                 \
     } else {                                                            \
       if (fm_aui.card_handler->card_fm_read)                            \
@@ -163,38 +175,33 @@ static uint32_t MAIN_HW_OPL3_38B(uint32_t port, uint32_t val, uint32_t out)
   HW_FM_HANDLER(3);
 }
 
-static uint32_t MAIN_DMA(uint32_t port, uint32_t val, uint32_t out)
-{
-    return out ? (VDMA_Write(port, val), val) : (val &=~0xFF, val |= VDMA_Read(port));
-}
-
 static uint32_t MAIN_SB_MixerAddr(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_Mixer_WriteAddr(port, val), val) : val;
+    return out ? (SBEMU_Mixer_WriteAddr(port, val), 0) : val;
 }
 static uint32_t MAIN_SB_MixerData(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_Mixer_Write(port, val), val) : (val &=~0xFF, val |= SBEMU_Mixer_Read(port));
+    return out ? (SBEMU_Mixer_Write(port, val), 0) : SBEMU_Mixer_Read(port);
 }
 static uint32_t MAIN_SB_DSP_Reset(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_DSP_Reset(port, val), val) : val;
+    return out ? (SBEMU_DSP_Reset(port, val), 0) : val;
 }
 static uint32_t MAIN_SB_DSP_Read(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_Read(port));
+    return out ? 0 : SBEMU_DSP_Read(port);
 }
 static uint32_t MAIN_SB_DSP_Write(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? (SBEMU_DSP_Write(port, val), val) : SBEMU_DSP_WriteStatus(port);
+    return out ? (SBEMU_DSP_Write(port, val), 0) : SBEMU_DSP_WriteStatus(port);
 }
 static uint32_t MAIN_SB_DSP_ReadStatus(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_ReadStatus(port));
+    return out ? 0 : (val &=~0xFF, val |= SBEMU_DSP_ReadStatus(port));
 }
 static uint32_t MAIN_SB_DSP_ReadINT16BitACK(uint32_t port, uint32_t val, uint32_t out)
 {
-    return out ? val : (val &=~0xFF, val |= SBEMU_DSP_INT16ACK(port));
+    return out ? 0 : (val &=~0xFF, val |= SBEMU_DSP_INT16ACK(port));
 }
 
 int mpu_state = 0;
@@ -314,51 +321,6 @@ static SBEMU_IODT MAIN_HW_OPL3IODT[4] =
     0x38B, &MAIN_HW_OPL3_38B
 };
 
-static SBEMU_IODT MAIN_VDMA_IODT[40] =
-{
-    0x00, &MAIN_DMA,
-    0x01, &MAIN_DMA,
-    0x02, &MAIN_DMA,
-    0x03, &MAIN_DMA,
-    0x04, &MAIN_DMA,
-    0x05, &MAIN_DMA,
-    0x06, &MAIN_DMA,
-    0x07, &MAIN_DMA,
-    0x08, &MAIN_DMA,
-    0x09, &MAIN_DMA,
-    0x0A, &MAIN_DMA,
-    0x0B, &MAIN_DMA,
-    0x0C, &MAIN_DMA,
-    0x0D, &MAIN_DMA,
-    0x0E, &MAIN_DMA,
-    0x0F, &MAIN_DMA,
-    0x81, &MAIN_DMA,
-    0x82, &MAIN_DMA,
-    0x83, &MAIN_DMA,
-    0x87, &MAIN_DMA,
-
-    0xC0, &MAIN_DMA,
-    0xC2, &MAIN_DMA,
-    0xC4, &MAIN_DMA,
-    0xC6, &MAIN_DMA,
-    0xC8, &MAIN_DMA,
-    0xCA, &MAIN_DMA,
-    0xCC, &MAIN_DMA,
-    0xCE, &MAIN_DMA,
-    0xD0, &MAIN_DMA,
-    0xD2, &MAIN_DMA,
-    0xD4, &MAIN_DMA,
-    0xD6, &MAIN_DMA,
-    0xD8, &MAIN_DMA,
-    0xDA, &MAIN_DMA,
-    0xDC, &MAIN_DMA,
-    0xDE, &MAIN_DMA,
-    0x89, &MAIN_DMA,
-    0x8A, &MAIN_DMA,
-    0x8B, &MAIN_DMA,
-    0x8F, &MAIN_DMA,
-};
-
 static SBEMU_IODT MAIN_SB_IODT[13] =
 { //MAIN_Options[OPT_ADDR].value will be added at runtime
     0x00, &MAIN_OPL3_388,
@@ -378,8 +340,104 @@ static SBEMU_IODT MAIN_SB_IODT[13] =
 
 SBEMU_IOPT OPL3IOPT;
 SBEMU_IOPT MPUIOPT;
-SBEMU_IOPT MAIN_VDMA_IOPT;
 SBEMU_IOPT MAIN_SB_IOPT;
+
+#if SBEMU_PCSPEAKER
+SBEMU_IODT MAIN_PCSPEAKER_IODT[3] = 
+{
+    0x42, &VPCSPEAKER_IOHandler,
+    0x43, &VPCSPEAKER_IOHandler,
+    0x61, &VPCSPEAKER_IOHandler,
+};
+SBEMU_IOPT MAIN_PCSPEAKER_IOPT;
+#endif
+
+#if SBEMU_DISNEY
+// Ports 0x378 (Data), 0x379 (Status), 0x37A (Control)
+SBEMU_IODT MAIN_DISNEY_IODT[3] =
+{
+    VDISNEY_BASE + 0, &VDISNEY_IOHandler,
+    VDISNEY_BASE + 1, &VDISNEY_IOHandler,
+    VDISNEY_BASE + 2, &VDISNEY_IOHandler,
+};
+SBEMU_IOPT MAIN_DISNEY_IOPT;
+#endif
+
+#if SBEMU_GUS
+// GUS IO handler — single entry point dispatching all GUS ports
+static uint32_t MAIN_GUS_IO(uint32_t port, uint32_t val, uint32_t out)
+{
+    return VGUS_IOHandler(port, val, out);
+}
+
+// GUS IO descriptor table: 2X0..2XF + 3X0..3X7 (24 ports total, base filled at runtime)
+#define MAIN_GUS_IODT_COUNT 24
+static SBEMU_IODT MAIN_GUS_IODT[MAIN_GUS_IODT_COUNT];
+static SBEMU_IOPT MAIN_GUS_IOPT;
+
+static void MAIN_GUS_FillIODT(int base)
+{
+    int idx = 0;
+    // Map all 16 ports in 2X0..2XF group
+    for(int i = 0; i < 16; i++) {
+        MAIN_GUS_IODT[idx].port = base + i;
+        MAIN_GUS_IODT[idx].handler = &MAIN_GUS_IO;
+        idx++;
+    }
+    // Map all 8 ports in 3X0..3X7 group
+    for(int i = 0; i < 8; i++) {
+        MAIN_GUS_IODT[idx].port = base + 0x100 + i;
+        MAIN_GUS_IODT[idx].handler = &MAIN_GUS_IO;
+        idx++;
+    }
+}
+#endif // SBEMU_GUS
+
+#if SBEMU_GUS
+// Forward declaration — full definition is later in this file.
+static void MAIN_InvokeIRQ(uint8_t irq);
+// ---------------------------------------------------------------------------
+// MAIN_GUS_ProcessDMA — service a pending GUS DMA transfer immediately.
+// Called both as an on-demand callback (triggered from the I/O trap when
+// register 0x41 is written) AND as a backup path inside the audio interrupt.
+// Extracting it here avoids duplicating the mapping / transfer logic.
+// ---------------------------------------------------------------------------
+static void MAIN_GUS_ProcessDMA(void)
+{
+    VGUS_State* gstate = VGUS_GetState();
+    if(!gstate) return;
+    if(!(gstate->dma_ctrl & VGUS_DMA_ENABLE)) return;
+    if(gstate->dma_ctrl  & VGUS_DMA_DONE)     return; // already complete
+
+    int      gus_dma = gstate->dma;
+    int32_t  count   = VDMA_GetCounter(gus_dma);
+    uint32_t addr    = VDMA_GetAddress(gus_dma);
+
+    if(count <= 0 || count > 65536) return; // sanity: max ISA DMA burst
+
+    uint32_t mapped   = 0;
+    BOOL     is_mapped = FALSE;
+    if(addr < 0x100000)
+        mapped = addr;            // conventional memory — no mapping needed
+    else
+    {
+        mapped    = DPMI_MapMemory(addr, count);
+        is_mapped = TRUE;
+    }
+
+    if(mapped)
+    {
+        VGUS_DMATransfer((uint8_t*)mapped, count);
+        if(is_mapped)
+            DPMI_UnmappMemory(mapped);
+
+        if (gstate->dma_irq_pending) {
+            gstate->dma_irq_pending = 0;
+            MAIN_InvokeIRQ(gstate->irq);
+        }
+    }
+}
+#endif // SBEMU_GUS (ProcessDMA)
 
 #define MAIN_SETCMD_INTRL 0x80000000L //hack: internal. used by TSR communication
 #define MAIN_SETCMD_CHGD 0x40000000L //value changed (extra states)
@@ -424,6 +482,18 @@ struct MAIN_OPT
     "/P", "UART mode MPU-401 IO address [*]", 0x330, 0,
     "/MCOM", "UART mode MPU-401 COM port (1=COM1, 2=COM2, 3=COM3, 4=COM4, 9:HW MPU only, otherwise base address)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
+#if SBEMU_PCSPEAKER
+    "/PCS", "Enable PC Speaker emulation", 1, 0,
+#endif
+#if SBEMU_DISNEY
+    "/DSS", "Enable Disney Sound Source emulation", 1, 0,
+#endif
+#if SBEMU_GUS
+    "/GUS",  "Enable Gravis UltraSound emulation (0=disabled)", 0, MAIN_SETCMD_BASE10,
+    "/GA",   "GUS I/O base address (220 or 240)", 0x240, 0,
+    "/GI",   "GUS IRQ number (3,5,7,11,12,15)", 5, MAIN_SETCMD_BASE10,
+    "/GD",   "GUS DMA channel (1,3,5,6,7)", 1, MAIN_SETCMD_BASE10,
+#endif
 #if MPU_DEBUG
     "/MDBG", "Enable MPU-401 debugging (0 to disable, 1 or 2 to enable)", 0, 0,
 #endif
@@ -432,6 +502,7 @@ struct MAIN_OPT
     "/VMSF", "VMPU Soundfont2 file", (uintptr_t)VMPU_DEF_SF2, MAIN_SETCMD_STR | (MAIN_VMPU_HDPMI_MEMFIX ? 0 : MAIN_SETCMD_HIDDEN), //NOTE: string ptr to int conversion always safe for 32bit code
     "/VMSFBF", "", 0, MAIN_SETCMD_INTRL|MAIN_SETCMD_HIDDEN,
 #endif
+    "/U", "Unload " PROGNAME, 0, MAIN_SETCMD_HIDDEN,
     NULL, NULL, 0,
 };
 enum EOption
@@ -457,6 +528,18 @@ enum EOption
     OPT_MPUADDR,
     OPT_MPUCOMPORT,
     OPT_COMPORTLIST,
+#if SBEMU_PCSPEAKER
+    OPT_VPCS,
+#endif
+#if SBEMU_DISNEY
+    OPT_VDISNEY,
+#endif
+#if SBEMU_GUS
+    OPT_GUS,
+    OPT_GUS_ADDR,
+    OPT_GUS_IRQ,
+    OPT_GUS_DMA,
+#endif
 #if MPU_DEBUG
     OPT_MDBG,
 #endif
@@ -465,6 +548,7 @@ enum EOption
     OPT_VMPU_SF,
     OPT_VMPU_SFBUF,
 #endif
+    OPT_UNLOAD,
     OPT_COUNT,
 };
 
@@ -495,6 +579,19 @@ static void MAIN_InvokeIRQ(uint8_t irq) //generate virtual IRQ
     VDPMI_RaiseIRQ(irq);
 }
 
+static void MAIN_SoundStart() //start sound callback. sound auto stops so there's no stop cb.
+{
+    if(!aui_started)
+    {
+        PIC_UnmaskIRQ(aui.card_irq);
+        pcibios_enable_interrupt(aui.card_pci_dev);
+        AU_prestart(&aui);
+        AU_start(&aui);
+        aui_started = TRUE;
+        aui_stop_delay = 0;
+    }
+}
+
 static void MAIN_SetBlasterEnv(struct MAIN_OPT* opt) //alter BLASTER env.
 {
     char buf[256];
@@ -506,6 +603,24 @@ static void MAIN_SetBlasterEnv(struct MAIN_OPT* opt) //alter BLASTER env.
     setenv("BLASTER", buf, TRUE);
     #endif
 }
+
+#if SBEMU_GUS
+static void MAIN_SetUltraSndEnv(struct MAIN_OPT* opt)
+{
+    // ULTRASND format: A<base>,D<dma8>,D<dma16>,I<irq>,I<irq>
+    // e.g.: "240,1,1,5,5"
+    char buf[64];
+    sprintf(buf, "%x,%d,%d,%d,%d",
+        opt[OPT_GUS_ADDR].value,
+        opt[OPT_GUS_DMA].value,
+        opt[OPT_GUS_DMA].value,
+        opt[OPT_GUS_IRQ].value,
+        opt[OPT_GUS_IRQ].value);
+    #ifdef DJGPP
+    setenv("ULTRASND", buf, TRUE);
+    #endif
+}
+#endif // SBEMU_GUS
 
 static void MAIN_CPrintf(int color, const char* fmt, ...)
 {
@@ -563,15 +678,21 @@ update_serial_mpu_output()
     return err;
 }
 
-static BOOL OPLInstalled, MPUInstalled;
 static void MAIN_Cleanup()
 {
     AU_stop(&aui);
     AU_close(&aui, &fm_aui, &mpu401_aui);
-    if(OPLInstalled)
+    if(SBEMU_IOPT_ISVALID(&OPL3IOPT))
         VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
-    if(MPUInstalled)
+    if(SBEMU_IOPT_ISVALID(&MPUIOPT))
         VDPMI_Uninstall_IOPortTrap(&MPUIOPT);
+#if SBEMU_GUS
+    if(SBEMU_IOPT_ISVALID(&MAIN_GUS_IOPT))
+    {
+        VDPMI_Uninstall_IOPortTrap(&MAIN_GUS_IOPT);
+        VGUS_Shutdown();
+    }
+#endif
 }
 
 int main(int argc, char* argv[])
@@ -608,6 +729,7 @@ int main(int argc, char* argv[])
                 printf(".\n");
             }
             ++i;
+            if((i%18) == 0) system("pause");
         }
 
         printf("\n");
@@ -645,7 +767,8 @@ int main(int argc, char* argv[])
         for(int j = 0; j < OPT_COUNT; ++j)
         {
             int len = strlen(MAIN_Options[j].option);
-            if(memicmp(argv[i], MAIN_Options[j].option, len) == 0)
+            if(memicmp(argv[i], MAIN_Options[j].option, len) == 0 && 
+                (argv[i][len] == '\0' || argv[i][len] == '=' || argv[i][len] == ':' || isdigit(argv[i][len]) || (MAIN_Options[j].setcmd&MAIN_SETCMD_STR)) )
             {
                 if(argv[i][len] == '=' || argv[i][len] == ':') ++len; //optional separator
                 int arglen = strlen(argv[i]);
@@ -786,7 +909,7 @@ int main(int argc, char* argv[])
         MAIN_CPrintf(LIGHTGREEN, "%d", aui.card_irq);
         printf(".\n");
     }
-    pcibios_enable_interrupt(aui.card_pci_dev);
+    pcibios_disable_interrupt(aui.card_pci_dev); //pcibios_enable_interrupt(aui.card_pci_dev);
 
     printf("Real mode support: ");
     MAIN_Print_Enabled_Newline(TRUE);
@@ -798,7 +921,7 @@ int main(int argc, char* argv[])
     {
         if (!(fm_aui.fm && fm_aui.fm_port == 0x388)) {
             SBEMU_IODT *iodt = fm_aui.fm ? MAIN_HW_OPL3IODT : MAIN_OPL3IODT;
-            if(!(OPLInstalled=VDPMI_Install_IOPortTrap(iodt, 4, &OPL3IOPT)))
+            if(!(VDPMI_Install_IOPortTrap(iodt, 4, &OPL3IOPT)))
             {
                 MAIN_CPrintf(RED, "Error: Failed installing IO port trap for VDPMI.\n");
                 return 1;
@@ -829,7 +952,7 @@ int main(int argc, char* argv[])
 
             const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
             char fullpath[_MAX_PATH];
-            if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf) ) )
+            if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf), &MAIN_SoundStart) )
             {
                 MAIN_CPrintf(LIGHTGRAY, "MPU voices: %d, SoundFont: ", MAIN_Options[OPT_VMPU_VOICES].value);
                 MAIN_CPrintf(LIGHTBLUE, "%s\n", fullpath);
@@ -848,7 +971,7 @@ int main(int argc, char* argv[])
 #endif
 
         for(int i = 0; i < countof(MAIN_MPUIODT); ++i) MAIN_MPUIODT[i].port = MAIN_Options[OPT_MPUADDR].value+i;
-        if(!(MPUInstalled=VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT)))
+        if(!(VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT)))
         {
             MAIN_CPrintf(RED, "Error: Failed installing MPU-401 IO port trap for VDPMI.\n");
             return 1;
@@ -864,7 +987,7 @@ int main(int argc, char* argv[])
         MAIN_Print_Enabled_Newline(true);
     }
 
-    MAIN_SbemuExtFun.StartPlayback = NULL; //not used
+    MAIN_SbemuExtFun.StartPlayback = &MAIN_SoundStart;
     MAIN_SbemuExtFun.RaiseIRQ = &MAIN_InvokeIRQ;
     MAIN_SbemuExtFun.DMA_Size = &VDMA_GetCounter;
     MAIN_SbemuExtFun.DMA_Write = &VDMA_WriteData;
@@ -875,8 +998,6 @@ int main(int argc, char* argv[])
         MAIN_SB_DSPVersion[MAIN_Options[OPT_TYPE].value],
         MAIN_Options[OPT_FIX_TC].value,
         &MAIN_SbemuExtFun);
-    VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE);
-    VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, TRUE);
     for(int i = 0; i < countof(MAIN_SB_IODT); ++i)
         MAIN_SB_IODT[i].port += MAIN_Options[OPT_ADDR].value;
     SBEMU_IODT* SB_Iodt = MAIN_Options[OPT_OPL].value ? MAIN_SB_IODT : MAIN_SB_IODT+4;
@@ -896,30 +1017,10 @@ int main(int argc, char* argv[])
     }
     MAIN_Print_Enabled_Newline(true);
 
-    BOOL InstalledVDMA = VDPMI_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
     BOOL InstalledSB = VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
-    BOOL TSR_ISR = FALSE;
-    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
-    {
-        DPMI_REG r = {0};
-        r.h.ah = i;
-        //DBG_DumpREG(&r);
-        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-        if(r.h.al != 0) //find free multiplex number
-            continue;
-        MAIN_TSR_INT_FNO = i;
-        TSR_ISR = DPMI_InstallRealModeISR(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG, &MAIN_TSRIntHandle, FALSE) == 0;
-        if(!TSR_ISR)
-            break;
-        MAIN_ISR_DOSID = DPMI_HighMalloc((sizeof(MAIN_ISR_DOSID_String)+15)>>4, TRUE);
-        //printf("DOSID:%x\n", DPMI_SEGOFF2L(MAIN_ISR_DOSID,0));
-        DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID,0), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
-        break;
-    }
-
     _LOG("sound card IRQ: %d\n", aui.card_irq);
-    uint32_t ori_irqmask = PIC_GetIRQMask();
+    MAIN_OriPICMask = PIC_GetIRQMask();
     PIC_MaskIRQ(aui.card_irq);
     AU_ini_interrupts(&aui);
     int samplerate = MAIN_Options[OPT_RATE].value;
@@ -930,17 +1031,102 @@ int main(int argc, char* argv[])
     //set volume
     AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
     if(MAIN_Options[OPT_OPL].value)
-        OPL3EMU_Init(aui.freq_card); //aui.freq_card available after AU_setrate
+        OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart); //aui.freq_card available after AU_setrate
 
-    BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_IntHandlePM);
+    BOOL PM_ISR = VDPMI_InstallISR(aui.card_irq, (void(*)(void))MAIN_InterruptPM, &MAIN_EventHandler, &MAIN_IntHandlePM);
+
+#if SBEMU_GUS
+    if(MAIN_Options[OPT_GUS].value)
+    {
+        int gus_base = MAIN_Options[OPT_GUS_ADDR].value;
+        int gus_irq  = MAIN_Options[OPT_GUS_IRQ].value;
+        int gus_dma  = MAIN_Options[OPT_GUS_DMA].value;
+        if(VGUS_Init(gus_base, gus_irq, gus_dma, aui.freq_card))
+        {
+            MAIN_GUS_FillIODT(gus_base);
+            GUSInstalled = VDPMI_Install_IOPortTrap(MAIN_GUS_IODT, MAIN_GUS_IODT_COUNT, &MAIN_GUS_IOPT);
+            if(!GUSInstalled)
+                MAIN_CPrintf(RED, "Warning: Failed to install GUS IO trap.\n");
+            else
+            {
+                VDMA_Virtualize(gus_dma, TRUE); // Capture ISA DMA writes for GUS
+                // Register the immediate-DMA callback so that games that poll the
+                // DMA DONE bit right after writing register 0x41 do not time out.
+                VGUS_SetDMACallback(&MAIN_GUS_ProcessDMA);
+            }
+        }
+        else
+        {
+            MAIN_CPrintf(RED, "Warning: GUS DRAM allocation failed (need 1MB free memory).\n");
+            MAIN_Options[OPT_GUS].value = 0;
+        }
+        printf("GUS emulation at address %x, IRQ %d, DMA %d: ",
+               gus_base, gus_irq, gus_dma);
+        MAIN_Print_Enabled_Newline(GUSInstalled);
+        if(GUSInstalled)
+            MAIN_SetUltraSndEnv(MAIN_Options);
+    }
+#endif // SBEMU_GUS
+
+#if SBEMU_DISNEY
+    // Disney Sound Source / Covox emulation (LPT1 parallel port DAC)
+    if(MAIN_Options[OPT_VDISNEY].value)
+    {
+        BOOL DisneyInstalled = FALSE;
+        VDISNEY_Init(aui.freq_card, &MAIN_SoundStart);
+        DisneyInstalled = VDPMI_Install_IOPortTrap(MAIN_DISNEY_IODT, 3, &MAIN_DISNEY_IOPT);
+        printf("Disney Sound Source emulation (LPT1 0x378): ");
+        MAIN_Print_Enabled_Newline(DisneyInstalled);
+    }
+#endif // SBEMU_DISNEY
+
+#if SBEMU_PCSPEAKER
+    //* --- PC Speaker init (andersrodrig) ---
+    if(MAIN_Options[OPT_VPCS].value)
+    {
+        BOOL PCSpeakerInstalled = FALSE;
+        VPCSPEAKER_Init(aui.freq_card, &MAIN_SoundStart);
+        PCSpeakerInstalled = VDPMI_Install_IOPortTrap(MAIN_PCSPEAKER_IODT, 3, &MAIN_PCSPEAKER_IOPT);
+        printf("PC Speaker emulation (Ports 42,43,61): ");
+        MAIN_Print_Enabled_Newline(PCSpeakerInstalled);
+    }
+#endif // SBEMU_PCSPEAKER
+
+    BOOL TSR_ISR = FALSE;
+    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
+    {
+        #if !MAIN_TSRINT_USE_SIGNATURE
+        DPMI_REG r = {0};
+        r.h.ah = i;
+        //DBG_DumpREG(&r);
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        if(r.h.al != 0) //find free multiplex number
+            continue;
+        #endif
+        MAIN_TSR_INT_FNO = i;
+        TSR_ISR = VDPMI_Install_RMINT_Hook(MAIN_TSR_INT, MAIN_TSR_Interrupt, &MAIN_TSRREG);
+        if(!TSR_ISR)
+            break;
+        #if !MAIN_TSRINT_USE_SIGNATURE
+        MAIN_ISR_DOSID = VDPMI_AllocRMMemory((sizeof(MAIN_ISR_DOSID_String)+15)>>4);
+        //printf("DOSID:%x\n", MAIN_ISR_DOSID);
+        DPMI_LMemcpy(DPMI_SEGOFF2L(MAIN_ISR_DOSID>>16,MAIN_ISR_DOSID&0xFFFF), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), sizeof(MAIN_ISR_DOSID_String));
+        #endif
+        break;
+    }
+
+    //vdma available after ISR installed.
+    BOOL InstalledVDMA = VDMA_Virtualize(MAIN_Options[OPT_DMA].value, TRUE) &&
+                            VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, TRUE);
     
     BOOL MAIN_TSRed = TRUE;
-    if(!PM_ISR || !TSR_ISR
-    || !InstalledVDMA || !InstalledSB)
+    if(!PM_ISR || !TSR_ISR || !InstalledSB)
     {
-        if(!InstalledVDMA || !InstalledSB)
+        if(!InstalledSB)
             MAIN_CPrintf(RED, "Error: Failed installing IO port trap for VDPMI.\n");
-        if(InstalledVDMA) VDPMI_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT);
+        if(!InstalledVDMA )
+            MAIN_CPrintf(RED, "Error: Failed virtualize DMA channel for VDPMI.\n");
+
         if(InstalledSB) VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
 
         if(!PM_ISR)
@@ -955,31 +1141,62 @@ int main(int argc, char* argv[])
         exit(-1);
     }
 
-    PIC_UnmaskIRQ(aui.card_irq);
-    AU_prestart(&aui);
-    AU_start(&aui);
+    PIC_SetIRQMask(MAIN_OriPICMask);
 
     if(!(MAIN_TSRed=DPMI_TSR()))
-    {
-        PIC_SetIRQMask(ori_irqmask);
         MAIN_CPrintf(RED, "Error: Failed installing TSR.\n"); 
-    }
     return 1;
 }
 
 static void MAIN_InterruptPM(unsigned esp, unsigned ss)
 {
-    uint32_t retval = DPMI_DRVF_SKIPVM; //if no sound irq here, calling vm handler (bios) will mask out sound card irq.
+    uint32_t retval = 0; //pass down to vm for shared irq.
     if(aui.card_handler->irq_routine && aui.card_handler->irq_routine(&aui)) //check if the irq belong the sound card
     {
         SETIF();
         MAIN_Interrupt();
         RESETIF();
 
-        retval = DPMI_DRVF_SKIPVM;
-        PIC_SendEOIWithIRQ(aui.card_irq); //some BIOS driver doesn't works well if not sending EOI, there's extra check for EOI in DPMI_RMISR_ChainedWrapper
+        retval = VDPMI_DRVF_SKIPVM; //processed, don't pass to vm.
+        PIC_SendSpeficicEOI(aui.card_irq);
     }
     _go32_dpmi_set_iret_eax(retval, esp, ss);
+}
+
+static void MAIN_EventHandler(int evt)
+{
+    if(evt == VDPMI_EVT_DEACTIVATE) //DPMI deactivation (e.g. Windows startup)
+    {
+        AU_stop(&aui); //terminate any possible delayed stop
+        pcibios_disable_interrupt(aui.card_pci_dev);
+        PIC_SetIRQMask(MAIN_OriPICMask);
+        aui_started = FALSE;
+
+        pcibios_save_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256);
+    }
+    else if(evt == VDPMI_EVT_ACTIVATE)
+    {
+        pcibios_poweron(aui.card_pci_dev);
+        pcibios_load_config(aui.card_pci_dev, MAIN_PCI_CONFIG, pcibios_is_express(aui.card_pci_dev) ? 4096 : 256); //this is a dirty hack and breaks W1C regs
+        FPUSS_INT();
+        AU_close(&aui, &fm_aui, &mpu401_aui);
+        memset(&aui, 0, sizeof(aui));
+        memset(&fm_aui, 0, sizeof(fm_aui));
+        memset(&mpu401_aui, 0, sizeof(mpu401_aui));
+        aui.card_select_config = MAIN_Options[OPT_OUTPUT].value;
+        aui.card_select_index =  MAIN_Options[OPT_SC].value;
+        aui.card_controlbits |= AUINFOS_CARDCNTRLBIT_SILENT; //don't print anything in interrupt
+        AU_init(&aui, &fm_aui, &mpu401_aui);
+        AU_ini_interrupts(&aui);
+        AU_setmixer_init(&aui);
+        AU_setmixer_outs(&aui, MIXER_SETMODE_ABSOLUTE, 100);
+        AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
+        int samplerate = MAIN_Options[OPT_RATE].value;
+        mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
+        AU_setrate(&aui, &adi);
+        AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
+        FPUSR_INT();
+    }
 }
 
 static void MAIN_Interrupt()
@@ -1031,19 +1248,25 @@ static void MAIN_Interrupt()
 
     //_LOG("samples:%d\n",samples);
 
+    RESETIF();
     BOOL vmpu_active = VMPU_IsActive();
     BOOL opl_active = MAIN_Options[OPT_OPL].value && !fm_aui.fm && OPL3EMU_IsActive();
-    BOOL digital = SBEMU_HasStarted();
+    SETIF();
+    BOOL pcspeaker_active = VPCSPEAKER_IsActive();
+    BOOL disney_ss_active = VDISNEY_IsActive();
+
+    if(vmpu_active || pcspeaker_active)
+        FPUSS_INT();
+
+    int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
+    VDMA_InitIRQ(dma);
+    BOOL digital = SBEMU_HasStarted() && VDMA_IsEnabled(dma);
     BOOL paused = SBEMU_IsPaused(); //need raise interrupt after pause, still need do the timing
     #if MAIN_PCM_RESAMPLE_INTERPOLATION
     if(!digital) MAIN_LastSBRate = 0;
     #endif
     if(digital)
     {
-        int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
-        int32_t DMA_Count = VDMA_GetCounter(dma); //count in bytes
-        uint32_t DMA_Addr = VDMA_GetAddress(dma);
-        int32_t DMA_Index = VDMA_GetIndex(dma);
         uint32_t SB_Bytes = SBEMU_GetSampleBytes();
         uint32_t SB_Pos = SBEMU_GetPos();
         uint32_t SB_Rate = SBEMU_GetSampleRate();
@@ -1058,34 +1281,13 @@ static void MAIN_Interrupt()
         int channels = SBEMU_GetChannels();
         _LOG("sample rate: %d %d\n", SB_Rate, aui.freq_card);
         _LOG("channels: %d, size:%d\n", channels, samplesize);
-        //_LOG("DMA index: %d\n", DMA_Index);
-        //_LOG("digital start\n");
         int pos = 0;
         do
         {
-            if(MAIN_DMA_MappedAddr != 0
-             && !(DMA_Addr >= MAIN_DMA_Addr && DMA_Addr+DMA_Index+DMA_Count <= MAIN_DMA_Addr+MAIN_DMA_Size))
-            {
-                _LOG("DMA_ADDR unmap: %x\n", MAIN_DMA_MappedAddr);
-                if(MAIN_DMA_Mapped)
-                    DPMI_UnmappMemory(MAIN_DMA_MappedAddr);
-                MAIN_DMA_MappedAddr = 0;
-                MAIN_DMA_Mapped = FALSE;
-            }
-            if(MAIN_DMA_MappedAddr == 0)
-            {
-                MAIN_DMA_Addr = DMA_Addr&~0xFFF;
-                _LOG("DMA_ADDR map: %x\n", MAIN_DMA_Addr);
-                MAIN_DMA_Size = align(max(DMA_Addr-MAIN_DMA_Addr+DMA_Index+DMA_Count, 64*1024), 4096);
-                if(DMA_Addr < 0x100000)
-                    MAIN_DMA_MappedAddr = MAIN_DMA_Addr;
-                else
-                {
-                    MAIN_DMA_MappedAddr = DPMI_MapMemory(MAIN_DMA_Addr, MAIN_DMA_Size);
-                    MAIN_DMA_Mapped = TRUE;
-                }
-            }
-            //_LOG("DMA_ADDR:%x, %x, %x\n", DMA_Addr, MAIN_DMA_Addr, MAIN_DMA_MappedAddr);
+            int32_t DMA_Count = VDMA_GetCounter(dma); //count in bytes
+            uint32_t DMA_Addr = VDMA_GetAddress(dma);
+            int32_t DMA_Index = VDMA_GetIndex(dma);
+            _LOG("DMA_ADDR:%x index: %d\n", DMA_Addr, DMA_Index);
 
             int count = samples-pos;
             BOOL resample = TRUE; //don't resample if sample rates are close
@@ -1095,22 +1297,22 @@ static void MAIN_Interrupt()
                 count = max(min(2,count), count*SB_Rate/aui.freq_card); //need at least 2 for interpolation
             }
             else if(SB_Rate > aui.freq_card+50)
-                count = count*SB_Rate/aui.freq_card;
+                count = max(1, count*SB_Rate/aui.freq_card);
             else
                 resample = FALSE;
             count = min(count, max(1,(DMA_Count)>>(samplesize-1)>>(channels-1))); //max for stereo initial 1 byte
             count = min(count, max(1,(SB_Bytes-SB_Pos)>>(samplesize-1)>>(channels-1))); //max for stereo initial 1 byte. 1/2channel = 0, make it 1
             if(SBEMU_GetBits()<8) //ADPCM 8bit
-                count = max(1, count / (9 / SBEMU_GetBits()));
-            _LOG("samples:%d %d %d, %d %d, %d %d\n", samples, pos+count, count, DMA_Count, DMA_Index, SB_Bytes, SB_Pos);
+                count = max(2, count / (9 / SBEMU_GetBits()));
+            _LOG("samples:%d %d %d, %d %d, %d %d res=%d\n", samples, pos+count, count, DMA_Count, DMA_Index, SB_Bytes, SB_Pos, resample);
             int bytes = count * samplesize * channels;
 
             {
                 int16_t* pcm = resample ? MAIN_PCMResample + channels*MAIN_PCM_RESAMPLE_INTERPOLATION : MAIN_PCM + pos*2;
-                if(MAIN_DMA_MappedAddr == 0 || paused) //map failed?
+                if(DMA_Addr == 0 || paused) //DMA error?
                     memset(pcm, 0, bytes);
                 else
-                    DPMI_LMemcpy(DPMI_PTR2L(pcm), MAIN_DMA_MappedAddr+(DMA_Addr-MAIN_DMA_Addr)+DMA_Index, bytes);
+                    DPMI_LMemcpy(DPMI_PTR2L(pcm), DMA_Addr+DMA_Index, bytes);
                 if(SBEMU_GetBits()<8) //ADPCM  8bit
                     count = SBEMU_DecodeADPCM((uint8_t*)(pcm), bytes);
                 if(samplesize != 2)
@@ -1131,31 +1333,30 @@ static void MAIN_Interrupt()
             if(channels == 1) //should be the last step
                 cv_channels_1_to_n(MAIN_PCM+pos*2, count, 2, 2);
             pos += count;
-            _LOG("samples:%d %d %d\n", count, pos, samples);
+            //_LOG("samples:%d %d %d\n", count, pos, samples);
             if(!paused)
             {
-                RESETIF();
                 //_LOG("DMA counter: %d\n",DMA_Count-bytes);
-                DMA_Index = VDMA_SetIndexCounter(dma, DMA_Index+bytes, DMA_Count-bytes);
-                DMA_Count = VDMA_GetCounter(dma);
-                SETIF();
+                VDMA_SetCounter(dma, DMA_Count-bytes);
             }
             SB_Pos = SBEMU_SetPos(SB_Pos+bytes);
             //_LOG("SB bytes: %d %d\n", SB_Pos, SB_Bytes);
             if(SB_Pos >= SB_Bytes)
             {
-                //_LOG("INT:%d,%d,%d,%d\n",MAIN_SBBytes,SBEMU_GetSampleBytes(),MAIN_DMAIndex,DMA_Count);
+                //_LOG("INT:%d,%d,%d,%d\n",SB_Bytes,SBEMU_GetSampleBytes(),DMA_Index,DMA_Count);
                 //_LOG("SBEMU: Auto: %d\n",SBEMU_GetAuto());
                 if(!SBEMU_GetAuto())
                     SBEMU_Stop();
                 SB_Pos = SBEMU_SetPos(0);
 
                 MAIN_InvokeIRQ(SBEMU_GetIRQ());
-                //NOTE: with vdpmi the irq may not triggered immediately (IF=0 or IRQ with higher priority (0,1) in process),
+
+                #if 1
+                //NOTE: with vdpmi the irq may not triggered immediately (VIF=0 or IRQ with higher priority (e.g.0,1) in process),
                 //should do break here
                 //NOTE: doom (DMX) uses prepending method to fill data "after" transferred data address, this also require no further transfer, wait needed.
                 break;
-                #if 0
+                #else
                 if(SB_Bytes <= 32) //detection routine?
                 {
                     int c = SBEMU_GetDetectionCounter();
@@ -1168,14 +1369,10 @@ static void MAIN_Interrupt()
                 SB_Bytes = SBEMU_GetSampleBytes();
                 SB_Pos = SBEMU_GetPos();
                 SB_Rate = SBEMU_GetSampleRate();
-                //incase IRQ handler re-programs DMA
-                DMA_Index = VDMA_GetIndex(dma);
-                DMA_Count = VDMA_GetCounter(dma);
-                DMA_Addr = VDMA_GetAddress(dma);
                 //_LOG("DMACount: %d, DMAIndex:%d, DMA_Addr:%x\n",DMA_Count, DMA_Index, DMA_Addr);
                 #endif
             }
-        } while((pos < samples) && SBEMU_HasStarted() && VDMA_GetAuto(dma));
+        } while((pos < samples) && SBEMU_HasStarted() && VDMA_IsAuto(dma));
         //_LOG("digital end %d %d\n", samples, pos);
         samples = min(samples, pos);
     }
@@ -1191,10 +1388,18 @@ static void MAIN_Interrupt()
         cv_channels_1_to_n(MAIN_PCM, samples, 2, 2);
         digital = TRUE;
     }
-    else if(!opl_active && !vmpu_active)
+    else if(!opl_active && !vmpu_active && !pcspeaker_active && !disney_ss_active)
     {
         _LOG("muted\n");
         memset(MAIN_PCM, 0, samples*sizeof(int16_t)*2); //output muted samples.
+        if(aui_started && ++aui_stop_delay > AUI_STOP_DELAY) //just wait for the remaining feeded buffer being played completely. may also avoid on/off pingpong
+        {
+            AU_stop(&aui);
+            pcibios_disable_interrupt(aui.card_pci_dev);
+            PIC_SetIRQMask(MAIN_OriPICMask);
+            //DBG_Logi("sound auto stopped.\n");
+            aui_started = FALSE;
+        }
     }
 
     if(opl_active && !vmpu_active) //NOTE: skip OPL if MPU is active
@@ -1208,7 +1413,7 @@ static void MAIN_Interrupt()
         {
             for(int i = 0; i < samples*2; i+=2)
             {
-                #if !SBEMU_LINEAR_MIX
+                #if SBEMU_MIX == SBEMU_MIX_MUL
                 // https://stackoverflow.com/questions/12089662/mixing-16-bit-linear-pcm-streams-and-avoiding-clipping-overflow
                 int la = (int)(MAIN_PCM[i] * voicevol/256) + 32768;
                 int ra = (int)(MAIN_PCM[i+1] * voicevol/256) + 32768;
@@ -1223,8 +1428,25 @@ static void MAIN_Interrupt()
                 if(r == 65536) r = 65535;
                 MAIN_PCM[i] = (l - 32768) * vol/256;
                 MAIN_PCM[i+1] = (r - 32768) * vol/256;
+
+                #elif SBEMU_MIX == SBEMU_MIX_CLIP
                 
-                #else //simple average: sounds the same as DOSBox
+                int la = (int)(MAIN_PCM[i] * voicevol/256);
+                int ra = (int)(MAIN_PCM[i+1] * voicevol/256);
+                #if SBEMU_SWAP_STEREO
+                {int x = la; la = ra; ra = x;}
+                #endif
+                int lb = (int)((MAIN_OPLPCM[i]+MAIN_OPLPCM[i]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
+                int rb = (int)((MAIN_OPLPCM[i+1]+MAIN_OPLPCM[i+1]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
+                int l = la+lb;
+                l = (l > 23767 ? 23767 : (l < -32768 ? -32768 : l));
+                int r = ra + rb;
+                r = (r > 23767 ? 23767 : (r < -32768 ? -32768 : r));
+
+                MAIN_PCM[i] = l * vol/256;
+                MAIN_PCM[i+1] = r * vol/256;
+
+                #else //SBEMU_MIX_LINEAR
 
                 int la = (int)(MAIN_PCM[i] * voicevol/256); //SFX PCM
                 int ra = (int)(MAIN_PCM[i+1] * voicevol/256);
@@ -1232,10 +1454,26 @@ static void MAIN_Interrupt()
                 /*if(channels == 2)*/ {int x = la; la = ra; ra = x;}
                 #endif
 
-                int lb = (int)((MAIN_OPLPCM[i]+MAIN_PCM[i]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256); //OPL PCM
-                int rb = (int)((MAIN_OPLPCM[i+1]+MAIN_PCM[i+1]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
+                int lb = (int)((MAIN_OPLPCM[i]+MAIN_OPLPCM[i]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256); //OPL PCM
+                int rb = (int)((MAIN_OPLPCM[i+1]+MAIN_OPLPCM[i+1]*SBEMU_OPL_VOLUME_AMPLICATION/2) * midivol/256);
                 int l = (la*SBEMU_SFX_RATIO + lb*SBEMU_OPL_RATIO) * vol/256;
                 int r = (ra*SBEMU_SFX_RATIO + rb*SBEMU_OPL_RATIO) * vol/256;
+
+
+                //FIX (hard clipping / crackle):
+                //  The linear mix path is the only one without any kind of limiter. Whenever
+                //  SFX + OPL + master volume pushed the result outside [-32768, 32767], the
+                //  implicit int16_t truncation at assignment produced a hard wrap-around
+                //  (audible as periodic clicks/crackle, worst on tracks with strong FM + PCM).
+                //  The non-linear path above avoids this via its soft-limiter formula; this
+                //  path now mirrors that safety with an explicit clamp after the master volume
+                //  stage (so user-requested volume reduction still recovers headroom, but no
+                //  sample can ever wrap).
+                if (l >  32767) l =  32767;
+                if (l < -32768) l = -32768;
+                if (r >  32767) r =  32767;
+                if (r < -32768) r = -32768;
+
                 MAIN_PCM[i] = l;
                 MAIN_PCM[i+1] = r;
                 #endif
@@ -1247,8 +1485,8 @@ static void MAIN_Interrupt()
     else if(digital)
         for(int i = 0; i < samples*2; i+=2)
         {
-            int16_t l = MAIN_PCM[i] * voicevol/256 * SBEMU_SFX_RATIO * vol/256;
-            int16_t r = MAIN_PCM[i+1] * voicevol/256 * SBEMU_SFX_RATIO * vol/256;
+            int16_t l = MAIN_PCM[i] * voicevol/256 * 1 * vol/256;
+            int16_t r = MAIN_PCM[i+1] * voicevol/256 * 1 * vol/256;
             #if SBEMU_SWAP_STEREO
             {int x = l; l = r; r = x;}
             #endif
@@ -1258,7 +1496,41 @@ static void MAIN_Interrupt()
 
 #if SBEMU_VMPU
     if(vmpu_active)
+    {
+        RESETIF();
         VMPU_GenSamples(MAIN_PCM, samples, aui.freq_card, digital);
+        SETIF();
+    }
+#endif
+
+#if SBEMU_GUS
+    if(VGUS_IsActive())
+    {
+        // Service any pending GUS DMA first.  The immediate callback already
+        // handled the common case; this is a safety net for any transfer that
+        // may have been queued while the callback was not yet reachable.
+        MAIN_GUS_ProcessDMA();
+
+        // Tick GUS timers (delta = samples produced at the card's PCM rate)
+        VGUS_TickTimers((uint32_t)samples, aui.freq_card, &MAIN_InvokeIRQ);
+
+        // Mix all active GUS voices additively into the existing PCM buffer
+        VGUS_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/1);
+    }
+#endif
+
+#if SBEMU_PCSPEAKER
+    if(pcspeaker_active)
+    {
+        VPCSPEAKER_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/digital|vmpu_active|opl_active);
+    }
+#endif
+
+#if SBEMU_DISNEY
+    if(disney_ss_active)
+    {
+        VDISNEY_GenSamples(MAIN_PCM, samples, aui.freq_card, /*domix=*/digital|vmpu_active|opl_active|pcspeaker_active);
+    }
 #endif
 
     samples *= 2; //to stereo
@@ -1267,153 +1539,201 @@ static void MAIN_Interrupt()
     aui.pcm_sample = MAIN_PCM;
     AU_writedata(&aui);
     //_LOG("MAIN INT END\n");
+
+    if(vmpu_active || pcspeaker_active)
+        FPUSR_INT();
 }
 
 void MAIN_TSR_InstallationCheck()
 {
-    for(int i = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++i)
+    DPMI_REG r = {0};
+    int i = -1;
+    for(int id = MAIN_TSR_INTSTART_ID; i <= 0xFF; ++id)
     { //detect TSR existence
-        DPMI_REG r = {0};
-        r.h.ah = i;
+        #if MAIN_TSRINT_USE_SIGNATURE
+        r.d.eax = MAIN_INTSIG1;
+        r.d.edx = MAIN_INTSIG2;
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        if(r.d.eax == MAIN_INTREPLY1 && r.d.edx == MAIN_INTREPLY2)
+        {
+            i = id;
+            r.d.eax = MAIN_INTSIG1;
+            r.d.edx = MAIN_INTSIG2;
+        }
+        break;
+        #else
+        r.h.ah = id;
         DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
         if(r.h.al == 0)
             continue;
         //printf("DOSID:%x\n", DPMI_SEGOFF2L(r.w.dx, r.w.di));
         if(DPMI_LMemcmp(DPMI_SEGOFF2L(r.w.dx, r.w.di), DPMI_PTR2L((char*)MAIN_ISR_DOSID_String), 16) == 0)
         {
-            printf("%s is active.\n", PROGNAME);
-
-            //note: copy array won't copy string pointers in the array, don't reference them, use string in MAIN_Options.
-            //except for MAIN_SETCMD_STR, they are converted to linear addresses.
-            struct MAIN_OPT* opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
-            r.h.ah = i;
-            r.h.al = 0x01; //get current settings
-            r.d.ebx = DPMI_PTR2L(opt); //dest
-            r.d.ecx = sizeof(MAIN_Options); //size: in case that a different version of SBEMU is installed
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
-                exit(-1);
-            }
-
-            for(int j = 0; j < OPT_COUNT; ++j)
-            {
-                if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[j].setcmd&MAIN_SETCMD_HIDDEN))
-                    continue;
-                if((MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && 
-                    ( (MAIN_Options[j].setcmd&MAIN_SETCMD_STRCS) && DPMI_LStrcmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0
-                        || DPMI_LStricmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0 ) )
-                {
-                    uint32_t len = DPMI_LStrlen(opt[j].value);
-                    char* buf = alloca(len+1);
-                    DPMI_LMemcpy(DPMI_PTR2L(buf), opt[j].value, len+1);
-                    MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
-                    MAIN_CPrintf(RED, "%s", buf); MAIN_CPrintf(LIGHTGRAY, " to "); MAIN_CPrintf(LIGHTGREEN, "%s\n", (const char*)MAIN_Options[j].value);
-                    opt[j].value = DPMI_PTR2L((char*)MAIN_Options[j].value);
-                }
-                else if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && MAIN_Options[j].value != opt[j].value)
-                {
-                    int radix10 = MAIN_Options[j].setcmd&MAIN_SETCMD_BASE10;
-                    MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
-                    MAIN_CPrintf(RED, radix10 ? "%d" : "%x", opt[j].value); MAIN_CPrintf(LIGHTGRAY, " to ");
-                    MAIN_CPrintf(LIGHTGREEN, radix10 ? "%d\n" : "%x\n", MAIN_Options[j].value);
-                    opt[j].value = MAIN_Options[j].value;
-                }
-            }
-
-#if SBEMU_VMPU //special handling for VMPU. the TSR has freed its RM translation buffer so it cannot do IO in PM.
-            opt[OPT_VMPU_SFBUF].value = 0;
-            if(MAIN_Options[OPT_VMPU_VOICES].value && MAIN_Options[OPT_MPUADDR].value)
-            {
-                char path[_MAX_PATH];
-                const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
-                uint32_t len = 0;
-                void* sf_data = load_file(get_abs_path(path, sizeof(path), sf), sizeof(uint32_t), &len); //freed on exit
-                if(!sf_data)
-                {
-                    MAIN_CPrintf(RED, "Failed to load Soundfont file to memory: %s\n", path); //OOM? should be streaming but unable to do that.
-                    exit(-1);
-                }
-                *(uint32_t*)sf_data = len;
-                opt[OPT_VMPU_SFBUF].value = DPMI_PTR2L(sf_data);
-            }
-#endif
-
-            if(MAIN_Options[OPT_RESET].value)
-                printf("Resetting sound card driver...\n");
-            printf("\n");
-
-            if((MAIN_Options[OPT_ADDR].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_IRQ].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_DMA].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_TYPE].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_HDMA].setcmd&MAIN_SETCMD_SET))
-                MAIN_SetBlasterEnv(opt);
-
-            r.h.ah = i;
-            r.h.al = 0x02; //set new settings
-            r.d.ebx = DPMI_PTR2L(opt);
-            r.d.ecx = sizeof(MAIN_Options);
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to update settings to SBEMU TSR.\n");
-                exit(-1);
-            }
-
-            r.h.ah = i;
-            r.h.al = 0x01; //read back to confirm
-            r.d.ebx = DPMI_PTR2L(opt);
-            r.d.ecx = sizeof(MAIN_Options);
-            DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
-            if((r.w.flags&CPU_CFLAG))
-            {
-                MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
-                exit(-1);
-            }
-
-            printf("Current settings:\n");
-            for(int i = OPT_Help+1; i < OPT_COUNT; ++i)
-            {
-                if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_HIDDEN))
-                {
-                    if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
-                    {
-                        uint32_t len = DPMI_LStrlen(opt[i].value);
-                        char* buf = alloca(len+1);
-                        DPMI_LMemcpy(DPMI_PTR2L(buf), opt[i].value, len+1);
-                        printf("%-8s: %s\n", MAIN_Options[i].option, buf);
-                    }
-                    else
-                        printf( (MAIN_Options[i].setcmd&MAIN_SETCMD_BASE10) ? "%-8s: %d\n":"%-8s: %x\n", MAIN_Options[i].option, opt[i].value);
-                }
-            }
-            exit(0);
+            i = id;
+            break;
         }
+        #endif
     }
-}
 
-static void MAIN_TSR_Interrupt()
-{
-    if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
+    if(i == -1) //not installed
     {
-        //DBG_Log("chain %x ",MAIN_TSRREG.d.eax);
-        //DBG_DumpREG(&MAIN_TSRREG);
-        DPMI_CallRealModeOldISR(&MAIN_TSRIntHandle, &MAIN_TSRREG);
+        if(MAIN_Options[OPT_UNLOAD].value)
+        {
+            printf("Cannot uninstall %s, not installed.\n", PROGNAME);
+            exit(1);
+        }
         return;
     }
-    //DBG_Log("call tsr\n");
+
+    if(MAIN_Options[OPT_UNLOAD].value)
+    {
+        r.h.ah = i;
+        r.h.al = 0x03; //uninstall
+        __dpmi_get_segment_base_address(_stubinfo->ds_selector, &r.d.ebx); //share stub with TSR
+        DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+        printf("%s Unloaded.\n", PROGNAME);
+        exit(0);
+    }
+
+    printf("%s is active.\n", PROGNAME);
+
+    //note: copy array won't copy string pointers in the array, don't reference them, use string in MAIN_Options.
+    //except for MAIN_SETCMD_STR, they are converted to linear addresses.
+    struct MAIN_OPT* opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
+    r.h.ah = i;
+    r.h.al = 0x01; //get current settings
+    r.d.ebx = DPMI_PTR2L(opt); //dest
+    r.d.ecx = sizeof(MAIN_Options); //size: in case that a different version of SBEMU is installed
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n", r.d.eax, r.d.edx);
+        exit(-1);
+    }
+
+    for(int j = 0; j < OPT_COUNT; ++j)
+    {
+        if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[j].setcmd&MAIN_SETCMD_HIDDEN))
+            continue;
+        if((MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && 
+            ( (MAIN_Options[j].setcmd&MAIN_SETCMD_STRCS) && DPMI_LStrcmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0
+                || DPMI_LStricmp(opt[j].value, DPMI_PTR2L((char*)MAIN_Options[j].value)) != 0 ) )
+        {
+            uint32_t len = DPMI_LStrlen(opt[j].value);
+            char* buf = alloca(len+1);
+            DPMI_LMemcpy(DPMI_PTR2L(buf), opt[j].value, len+1);
+            MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
+            MAIN_CPrintf(RED, "%s", buf); MAIN_CPrintf(LIGHTGRAY, " to "); MAIN_CPrintf(LIGHTGREEN, "%s\n", (const char*)MAIN_Options[j].value);
+            opt[j].value = DPMI_PTR2L((char*)MAIN_Options[j].value);
+        }
+        else if(!(MAIN_Options[j].setcmd&MAIN_SETCMD_STR) && MAIN_Options[j].value != opt[j].value)
+        {
+            int radix10 = MAIN_Options[j].setcmd&MAIN_SETCMD_BASE10;
+            MAIN_CPrintf(WHITE, "%8s", MAIN_Options[j].option); MAIN_CPrintf(LIGHTGRAY, " changed from ");
+            MAIN_CPrintf(RED, radix10 ? "%d" : "%x", opt[j].value); MAIN_CPrintf(LIGHTGRAY, " to ");
+            MAIN_CPrintf(LIGHTGREEN, radix10 ? "%d\n" : "%x\n", MAIN_Options[j].value);
+            opt[j].value = MAIN_Options[j].value;
+        }
+    }
+
+#if SBEMU_VMPU //special handling for VMPU. the TSR has freed its RM translation buffer so it cannot do IO in PM.
+    opt[OPT_VMPU_SFBUF].value = 0;
+    if(MAIN_Options[OPT_VMPU_VOICES].value && MAIN_Options[OPT_MPUADDR].value)
+    {
+        char path[_MAX_PATH];
+        const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
+        uint32_t len = 0;
+        void* sf_data = load_file(get_abs_path(path, sizeof(path), sf), sizeof(uint32_t), &len); //freed on exit
+        if(!sf_data)
+        {
+            MAIN_CPrintf(RED, "Failed to load Soundfont file to memory: %s\n", path); //OOM? should be streaming but unable to do that.
+            exit(-1);
+        }
+        *(uint32_t*)sf_data = len;
+        opt[OPT_VMPU_SFBUF].value = DPMI_PTR2L(sf_data);
+    }
+#endif
+
+    if(MAIN_Options[OPT_RESET].value)
+        printf("Resetting sound card driver...\n");
+    printf("\n");
+
+    if((MAIN_Options[OPT_ADDR].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_IRQ].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_DMA].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_TYPE].setcmd&MAIN_SETCMD_SET) || (MAIN_Options[OPT_HDMA].setcmd&MAIN_SETCMD_SET))
+        MAIN_SetBlasterEnv(opt);
+
+    r.h.ah = i;
+    r.h.al = 0x02; //set new settings
+    r.d.ebx = DPMI_PTR2L(opt);
+    r.d.ecx = sizeof(MAIN_Options);
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to update settings to SBEMU TSR.\n");
+        exit(-1);
+    }
+
+    r.h.ah = i;
+    r.h.al = 0x01; //read back to confirm
+    r.d.ebx = DPMI_PTR2L(opt);
+    r.d.ecx = sizeof(MAIN_Options);
+    r.w.flags |= CPU_CFLAG;
+    DPMI_CallRealModeINT(MAIN_TSR_INT, &r);
+    if((r.w.flags&CPU_CFLAG))
+    {
+        MAIN_CPrintf(RED, "Failed to get SBEMU TSR information.\n");
+        exit(-1);
+    }
+
+    printf("Current settings:\n");
+    for(int i = OPT_Help+1; i < OPT_COUNT; ++i)
+    {
+        if(!(MAIN_Options[i].setcmd&MAIN_SETCMD_HIDDEN))
+        {
+            if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
+            {
+                uint32_t len = DPMI_LStrlen(opt[i].value);
+                char* buf = alloca(len+1);
+                DPMI_LMemcpy(DPMI_PTR2L(buf), opt[i].value, len+1);
+                printf("%-8s: %s\n", MAIN_Options[i].option, buf);
+            }
+            else
+                printf( (MAIN_Options[i].setcmd&MAIN_SETCMD_BASE10) ? "%-8s: %d\n":"%-8s: %x\n", MAIN_Options[i].option, opt[i].value);
+        }
+    }
+    exit(0);
+}
+
+static BOOL MAIN_TSR_Interrupt()
+{
+    #if MAIN_TSRINT_USE_SIGNATURE
+    if((MAIN_TSRREG.d.eax&~0xF) != (MAIN_INTSIG1&~0xF) || MAIN_TSRREG.d.edx != MAIN_INTSIG2)
+        return TRUE; //chain prev
+    #else
+    if(MAIN_TSRREG.h.ah != MAIN_TSR_INT_FNO)
+        return TRUE; //chain prev
+    #endif
+
     switch(MAIN_TSRREG.h.al)
     {
         case 0x00:  //AMIS installation check
+            #if MAIN_TSRINT_USE_SIGNATURE
+            MAIN_TSRREG.d.eax = MAIN_INTREPLY1;
+            MAIN_TSRREG.d.edx = MAIN_INTREPLY2;
+            #else
             MAIN_TSRREG.h.al = 0xFF;
             MAIN_TSRREG.w.cx = 0x0100; //bcd version
             MAIN_TSRREG.w.dx = (MAIN_ISR_DOSID&0xFFFF); //a real mode string buffer of identification: segment
             MAIN_TSRREG.w.di = 0; //offset
-        return;
+            #endif
+        break;
         case 0x01: //query
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return;
+                break;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
             //convert string to linear addr, for the SBEMU client to access
@@ -1429,16 +1749,17 @@ static void MAIN_TSR_Interrupt()
                 if((MAIN_Options[i].setcmd&MAIN_SETCMD_STR))
                     MAIN_Options[i].value = (uintptr_t)DPMI_L2PTR(MAIN_Options[i].value);
             }
-        }
-        return;
+        } //case 01
+        break;
         case 0x02: //set
         {
             if(MAIN_TSRREG.d.ecx != sizeof(MAIN_Options)) //different version of SBEMU?
             {
                 MAIN_TSRREG.w.flags |= CPU_CFLAG;
-                return;
+                break;
             }
             MAIN_TSRREG.w.flags &= ~CPU_CFLAG;
+            CLIS();
 
             struct MAIN_OPT* _opt = (struct MAIN_OPT*)alloca(sizeof(MAIN_Options));
             DPMI_LMemcpy(DPMI_PTR2L(_opt), MAIN_TSRREG.d.ebx, sizeof(MAIN_Options));
@@ -1466,7 +1787,7 @@ static void MAIN_TSR_Interrupt()
                 MAIN_Options[i].setcmd |= MAIN_SETCMD_STRCPY|MAIN_SETCMD_CHGD;
             }
 
-            FPUSS();
+            FPUSS_INT();
             int irq = aui.card_irq;
             PIC_MaskIRQ(irq);
 
@@ -1501,6 +1822,7 @@ static void MAIN_TSR_Interrupt()
                     AU_ini_interrupts(&aui);
                     AU_setmixer_init(&aui);
                     AU_setmixer_outs(&aui, MIXER_SETMODE_ABSOLUTE, 100);
+                    AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
                     MAIN_Options[OPT_VOL].setcmd |= MAIN_SETCMD_CHGD;   //mark volume dirty
                 }
                 _LOG("Change sample rate\n");
@@ -1509,18 +1831,21 @@ static void MAIN_TSR_Interrupt()
                 int samplerate = MAIN_Options[OPT_RATE].value;
                 mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
                 AU_setrate(&aui, &adi);
-                if(OPT_CHANGED(OPT_RATE))
-                    OPL3EMU_Init(aui.freq_card);
-                AU_prestart(&aui); //setsamplerate/reset will do stop
-                AU_start(&aui);
+                if(OPT_CHANGED(OPT_RATE) || MAIN_Options[OPT_RESET].value)
+                {
+                    #if SBEMU_PCSPEAKER
+                    VPCSPEAKER_Init(aui.freq_card, &MAIN_SoundStart);
+                    #endif
+                    OPL3EMU_Init(aui.freq_card, &MAIN_SoundStart);
+                }
+                aui_started = FALSE;
             }
-            if(OPT_CHANGED(OPT_VOL))
+            if(OPT_CHANGED(OPT_VOL) || MAIN_Options[OPT_RESET].value)
             {
                 _LOG("Reset volume\n");
                 AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
             }
-            FPUSR();
-            PIC_UnmaskIRQ(irq);
+            FPUSR_INT();
 
             if(OPT_CHANGED(OPT_DMA))
             {
@@ -1560,11 +1885,9 @@ static void MAIN_TSR_Interrupt()
 
                 //re-install all
                 _LOG("uninstall opl, dma, sb iotraps\n");
-                if(MAIN_Options[OPT_OPL].value && OPLInstalled) VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
+                if(MAIN_Options[OPT_OPL].value) VDPMI_Uninstall_IOPortTrap(&OPL3IOPT);
                 if(MAIN_Options[OPT_MPUADDR].value && MAIN_Options[OPT_MPUCOMPORT].value) VDPMI_Uninstall_IOPortTrap(&MPUIOPT);
-                VDPMI_Uninstall_IOPortTrap(&MAIN_VDMA_IOPT);
                 VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
-
 
                 if(MAIN_Options[OPT_OPL].value && !(fm_aui.fm && fm_aui.fm_port == 0x388))
                 {
@@ -1585,7 +1908,7 @@ static void MAIN_TSR_Interrupt()
 
                         uint32_t size = DPMI_LoadD(MAIN_Options[OPT_VMPU_SFBUF].value);
                         if(!VMPU_Reset(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, 
-                            (const char*)MAIN_Options[OPT_VMPU_SF].value, MAIN_Options[OPT_VMPU_SFBUF].value+sizeof(size), size) )
+                            (const char*)MAIN_Options[OPT_VMPU_SF].value, MAIN_Options[OPT_VMPU_SFBUF].value+sizeof(size), size, &MAIN_SoundStart))
                         {
                             MAIN_CPrintf(YELLOW, "VMPU warning: setup failed with SF: %s, functions disabled.\n", (const char*)MAIN_Options[OPT_VMPU_SF].value);
                         }
@@ -1595,11 +1918,12 @@ static void MAIN_TSR_Interrupt()
                         MAIN_MPUIODT[1].handler = &VMPU_MPU; //331
                     }
                     else
+#endif //SBEMU_VMPU
                     {
                         MAIN_MPUIODT[0].handler = &MAIN_MPU_330; //330
                         MAIN_MPUIODT[1].handler = &MAIN_MPU_331; //331
                     }
-#endif
+
                     for(int i = 0; i < countof(MAIN_MPUIODT); ++i) MAIN_MPUIODT[i].port = MAIN_Options[OPT_MPUADDR].value+i;
                     VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT);
                 }
@@ -1613,7 +1937,6 @@ static void MAIN_TSR_Interrupt()
                 }
 
                 _LOG("install vdma+sb iotraps\n");
-                VDPMI_Install_IOPortTrap(MAIN_VDMA_IODT, countof(MAIN_VDMA_IODT), &MAIN_VDMA_IOPT);
                 VDPMI_Install_IOPortTrap(SB_Iodt, SB_IodtCount, &MAIN_SB_IOPT);
 
             } while(0);
@@ -1621,7 +1944,45 @@ static void MAIN_TSR_Interrupt()
             //cleanup changed states for all
             for(int i = 0; i < countof(MAIN_Options); ++i)
                 MAIN_Options[i].setcmd &= ~MAIN_SETCMD_CHGD;
+
+            STIL();
+        } //case 02
+        break;
+        case 0x03: //uninstall
+        {
+            CLIS();
+            PIC_SetIRQMask(MAIN_OriPICMask);
+            AU_stop(&aui);
+
+            VDMA_Virtualize(MAIN_Options[OPT_DMA].value, FALSE);
+            VDMA_Virtualize(MAIN_Options[OPT_HDMA].value, FALSE);
+            VDPMI_Uninstall_RMINT_Hook(MAIN_TSR_INT);
+            VDPMI_UninstallISR(&MAIN_IntHandlePM);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_SB_IOPT);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_PCSPEAKER_IOPT);
+            VDPMI_Uninstall_IOPortTrap(&MAIN_DISNEY_IOPT);
+            #if !MAIN_TSRINT_USE_SIGNATURE
+            DPMI_HighFree(MAIN_ISR_DOSID);
+            #endif
+
+            //use caller's stub
+            __dpmi_set_segment_base_address(_stubinfo->ds_selector, MAIN_TSRREG.d.ebx);
+            __dpmi_set_segment_base_address(_stubinfo->cs_selector, MAIN_TSRREG.d.ebx);
+            
+            //we are now on a int stack allcoated by go32, using __djgpp_ds_alias.
+            //in exit __djgpp_ds_alias will be freed. restore to original ds.
+            __asm__ __volatile__(
+                "movzx %0, %%eax \n\t"
+                "mov %%eax, %%ds \n\t"
+                "mov %%eax, %%es \n\t"
+                "mov %%eax, %%ss"
+                ::"m"(__djgpp_ds)
+                :"eax"
+            );
+
+            STIL();
+            exit(0); //calls pm int2f 4ch and will be handled
         }
-        return;
-    }
+    }//switch
+    return FALSE;
 }

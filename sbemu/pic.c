@@ -28,6 +28,17 @@ void PIC_SendEOIWithIRQ(uint8_t irq)
     STIL();
 }
 
+void PIC_SendSpeficicEOI(uint32_t irq)
+{
+    if(irq >= 8)
+    {
+        outp(PIC_PORT2, 0x60|(irq-8));
+        outp(PIC_PORT1, 0x60|0x02);
+    }
+    else
+        outp(PIC_PORT1, 0x60|irq);
+}
+
 void PIC_SendEOI(void)
 {
     CLIS();

@@ -1,5 +1,4 @@
 #include "dpmi.h"
-#include "xms.h"
 #include <conio.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -602,18 +601,10 @@ static uint32_t DPMI_DOSUMB(uint32_t input, BOOL alloc, BOOL UMB)
 
 uint32_t DPMI_HighMalloc(uint16_t size, BOOL UMB)
 {
-    //try XMS first. UMB support is only optional by XMS3.0
-    uint16_t segment = UMB ? XMS_AllocUMB(size) : 0;
-    if(segment)
-        return 0xFFFF0000L | (uint32_t)segment;
-    else //not supported, or UMB taken over by DOS (DOS=UMB in config.sys)
-        return DPMI_DOSUMB(size, TRUE, UMB);
+    return DPMI_DOSUMB(size, TRUE, UMB);
 }
 
 void DPMI_HighFree(uint32_t segment)
 {
-    if((segment&0xFFFF0000L) == 0xFFFF0000L)
-        XMS_FreeUMB((uint16_t)segment);
-    else
-        DPMI_DOSUMB(segment, FALSE, TRUE);
+    DPMI_DOSUMB(segment, FALSE, TRUE);
 }

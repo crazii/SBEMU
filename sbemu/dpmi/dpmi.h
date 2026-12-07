@@ -2,9 +2,6 @@
 #define _DPMI_H_
 #include <platform.h>
 
-//configs
-#define DPMI_USE_XMS_HEAP 0
-
 //a DPMI wrapper for different compilers. Borland C++, DJGPP, WatCom etc.
 //the porpose of this file is to hide all __dpmi* or int 31h calls from outside
 
@@ -81,8 +78,6 @@ typedef struct //old interrupt handler info returned by install isr.
     uint32_t wrapper_offset;
     uint16_t wrapper_cs;
     uint8_t n; //INTn
-    uint8_t chained;
-    uint32_t chainedDOSMem;
 
     //internal informations
     uint32_t internal1[8];
@@ -112,6 +107,12 @@ void* DPMI_L2PTR(uint32_t addr);
 
 #elif defined(__DJ2__)
 
+#include <dpmi.h>
+#include <go32.h>
+#include <stubinfo.h>
+
+extern uint16_t __djgpp_ds;
+
 //note: DJGPP use paged flat mode linear address.
 
 //convert a linear (virtual) addr to physical addr
@@ -126,26 +127,6 @@ uint32_t DPMI_P2L(uint32_t paddr);
 uint32_t DPMI_PTR2L(void* ptr);
 
 void* DPMI_L2PTR(uint32_t addr);
-
-//restore interrupt context (all registers except ss:esp and cs:eip), and call int
-#define DPMI_CallProtectedModeINT(n, regs) do {\
-        DPMI_REG r = regs; /*make sure regs on the stack, accessed with ebp, not esi/edi/ebx */\
-        asm( \
-        "pushal \n\t pushfl \n\t" \
-        "push %%ds \n\t push %%es \n\t push %%fs \n\t push %%gs \n\t" \
-        \
-        "mov %0, %%eax \n\t mov %1, %%ecx \n\t mov %2, %%edx \n\t mov %3, %%ebx \n\t mov %4, %%esi \n\t mov %5, %%edi \n\t" \
-        "push %6 \n\t pop %%ds \n\t push %7 \n\t pop %%es \n\t push %8 \n\t pop %%fs \n\t push %9 \n\t pop %%gs \n\t" \
-        \
-        "push %10 \n\t andw $0xFCFF, (%%esp) \n\t popf \n\t push %11 \n\t pop %%ebp \n\t int $"#n" \n\t" /*ebp must be the last since we need read r using ebp*/ \
-        \
-        "pop %%gs \n\t pop %%fs \n\t pop %%es \n\t pop %%ds \n\t" \
-        "popfl \n\t popal \n\t" \
-        ::"m"(r.d.eax),"m"(r.d.ecx),"m"(r.d.edx),"m"(r.d.ebx),"m"(r.d.esi),"m"(r.d.edi), \
-        "m"(r.w.ds),"m"(r.w.es),"m"(r.w.fs),"m"(r.w.gs), \
-        "m"(r.w.flags), "m"(r.d.ebp) \
-        ); \
-}while(0)
 
 
 #elif defined(__WC__)
@@ -191,14 +172,6 @@ void* DPMI_L2PTR(uint32_t addr);
 //http://www.delorie.com/djgpp/v2faq/faq18_7.html
 uint32_t DPMI_MapMemory(uint32_t physicaladdr, uint32_t size);
 BOOL DPMI_UnmappMemory(uint32_t mappedaddr);
-
-//the 'DMA' here doesn't involve DMA controller, but device directly accessing physical RAM, i.e. PCI bus master
-//memory allocated with this function is guaranteed to work with DPMI_L2P/DPMI_P2L
-//use this function if you want map between virtual addr and physical addr, meant for driver/device MMIO
-//malloc is recommended for normal memory allocation.
-void* DPMI_DMAMalloc(unsigned int size, unsigned int alignment);
-void DPMI_DMAFree(void* ptr);
-
 //allocate DOS conventional memory (below 640K)
 //input: size in paragraphs (16 bytes)
 //return: high 16: selector, low 16: segment base address.
@@ -210,35 +183,13 @@ void DPMI_DOSFree(uint32_t segment);
 uint16_t DPMI_CallRealModeRETF(DPMI_REG* reg);
 uint16_t DPMI_CallRealModeINT(uint8_t i, DPMI_REG* reg);
 uint16_t DPMI_CallRealModeIRET(DPMI_REG* reg);
-//install interrupt service routine. ISR use normal return, no need to do IRET.
-//return 0 if succeed
-uint16_t DPMI_InstallISR(uint8_t i, void(*ISR)(void), DPMI_ISR_HANDLE* outputp handle, BOOL chained);
-uint16_t DPMI_InstallRealModeISR(uint8_t i, void(*ISR_RM)(void), DPMI_REG* RMReg, DPMI_ISR_HANDLE* outputp handle, BOOL chained);
-
 uint16_t DPMI_UninstallISR(DPMI_ISR_HANDLE* inputp handle);
-uint32_t DPMI_CallOldISR(DPMI_ISR_HANDLE* inputp handle);
-uint32_t DPMI_CallOldISRWithContext(DPMI_ISR_HANDLE* inputp handle, const DPMI_REG* regs); //do not call it with VM context (vm context cannot be restored)
-uint32_t DPMI_CallRealModeOldISR(DPMI_ISR_HANDLE* inputp handle, DPMI_REG* regs);
-
-uint16_t DPMI_InstallRealModeISR_Direct(uint8_t i, uint16_t seg, uint16_t off, DPMI_ISR_HANDLE* outputp handle, BOOL rawIVT);
-uint16_t DPMI_UninstallRealModeISR_Direct(DPMI_ISR_HANDLE* inputp handle);
-
-uint32_t DPMI_GetISR(uint8_t i, DPMI_ISR_HANDLE* outputp handle);
-
-//allocate realmode callback. return: hiword: segment, lowword: offset. return 0 if fail
-//input: Fn is a common function with normal return. the RMCB will use RETF finally
-uint32_t DPMI_AllocateRMCB_RETF(void(*Fn)(void), DPMI_REG* reg);
-uint32_t DPMI_AllocateRMCB_IRET(void(*Fn)(void), DPMI_REG* reg);
 
 //virtual interrupt states
 uint8_t DPMI_DisableInterrupt();
 void DPMI_RestoreInterrupt(uint8_t state);
 
-//TSR/callback usage
-void DPMI_GetPhysicalSpace(DPMI_SPACE* outputp spc);
 BOOL DPMI_TSR(void);
-//switch addressing mode for linear functions, should use it temporarily and interrupt disabled.
-void DPMI_SetAddressing(DPMI_ADDRESSING* inputp newaddr, DPMI_ADDRESSING* outputp oldaddr);
 
 void DPMI_Init(void);
 //void DPMI_Shutdown(void); auto called atexit
@@ -313,7 +264,7 @@ void DPMI_HighFree(uint32_t segment);
 //convert real mode far pointer to linear addr
 #define DPMI_FP2L(f32) ((((f32)>>12)&0xFFFF0)+((f32)&0xFFFF))
 //convert far pointer (seg:off) to linear
-#define DPMI_SEGOFF2L(seg, off) ((((uint32_t)(((uint32_t)seg)&0xFFFF))<<4) + ((off)&0xFFFF))
+#define DPMI_SEGOFF2L(seg, off) ((((uint32_t)(((uint32_t)(seg))&0xFFFF))<<4) + ((off)&0xFFFF))
 //convert far pointer (seg:off) to 32bit far ptr
 #define DPMI_MKFP(seg, off) ((((uint32_t)((seg)&0xFFFF))<<16) | ((off)&0xFFFF))
 

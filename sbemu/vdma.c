@@ -1,268 +1,232 @@
 #include "vdma.h"
-#include "iotrap.h"
+#include "../vdpmi.h"
 #include "dpmi/dbgutil.h"
 
-//registers
-static uint16_t VDMA_Regs[32];
-static uint8_t VDMA_PageRegs[8];
-static uint8_t VDMA_Modes[8];
+static uint32_t VDMA_Handles[8];
+static VDPMI_VDMA_State VDMA_State[8];
 
-//internal datas
-static uint8_t VDMA_VMask[8];
-static uint32_t VDMA_Addr[8];   //initial addr
-static int32_t VDMA_Index[8]; //current addr offset
-static int32_t VDMA_Counter[8]; //initial counter
-static int32_t VDMA_CurCounter[8]; //current counter
+static uint32_t VDMA_LAddr[8];
 
-static uint32_t VDMA_InIO[8]; //in the middle of reading counter/addr
-static uint8_t VDMA_DelayUpdate[8];
+//query state actively, not needed, using callback is OK
+#define VDMA_GET_STATE_ACTIVELY 0
+//use mmap directly (1) or use VDMA_Get_Region_Info (0)
+//mmap only works for VDPMI with 1:1 identity mapping
+//VDMA_Get_Region_Info is better because it is theoretically correct
+#define VDMA_USEMMAP 0
 
-static uint8_t VDMA_Complete[8];
-static const uint8_t VDMA_PortChannelMap[16] = //0x8x map
+#if VDMA_GET_STATE_ACTIVELY
+
+static BOOL VDMA_StateOK[8];
+
+#define VDMA_CHECKSTATE(ch) do { \
+    if(!VDMA_StateOK[ch]) \
+    { \
+        VDMA_StateOK[ch] = VDPMI_VDMA_GetState(VDMA_Handles[ch], &VDMA_State[ch]); \
+        if(!VDMA_StateOK[ch]) \
+            return 0; \
+    } \
+} while(0)
+
+#else
+
+#define VDMA_CHECKSTATE(ch) 
+
+#endif
+
+#if VDMA_USEMMAP
+static uint32_t VDMA_Addr[8];
+static uint32_t VDMA_Size[8];
+static BOOL VDMA_Mapped[8];
+
+static void VDMA_UpdateMMAP(int channel, uint32_t addr, uint32_t bytes)
 {
-    -1, 2, 3, 1, -1, -1, -1, 0,
-    -1, 6, 7, 5, -1, -1, -1, 4,
-};
-
-#define VMDA_IS_CHANNEL_VIRTUALIZED(channel) (channel != -1 && VDMA_VMask[channel])
-
-void VDMA_Write(uint16_t port, uint8_t byte)
-{
-    _LOG("VDMA write: %x, %x\n", port, byte);
-    if((port >= VDMA_REG_STATUS_CMD && port <= VDMA_REG_MULTIMASK) || (port >= VDMA_REG_STATUS_CMD16 && port <= VDMA_REG_MULTIMASK16))
+    if(VDMA_LAddr[channel] != 0
+        && !(addr >= VDMA_Addr[channel] && addr+bytes-1 <= VDMA_Addr[channel]+VDMA_Size[channel]))
     {
-        int base = 0;
-        int channelbase = 0;
-        if((port >= VDMA_REG_STATUS_CMD16 && port <= VDMA_REG_MULTIMASK16))
-        {
-            port = (port - VDMA_REG_STATUS_CMD16)/2 + 8; //map to 0x8~0xF
-            base = 16;
-            channelbase = 4;
-        }
+        _LOG("DMA_ADDR unmap: %x\n", VDMA_LAddr[channel]);
+        if(VDMA_Mapped[channel])
+            DPMI_UnmappMemory(VDMA_LAddr[channel]);
+        VDMA_LAddr[channel] = 0;
+        VDMA_Mapped[channel] = FALSE;
+    }
 
-        if(port == VDMA_REG_FLIPFLOP)
-            VDMA_Regs[base+port] = 0;
-        else if(port == VDMA_REG_MODE)
+    if(VDMA_LAddr[channel] == 0 && addr != 0)
+    {
+        VDMA_Addr[channel] = addr&~0xFFF;
+        _LOG("DMA_ADDR map: %x\n", VDMA_Addr[channel]);
+        VDMA_Size[channel] = align(max(addr-VDMA_Addr[channel]+bytes-1, 64*1024), 4096);
+        if(addr < 0x100000)
+            VDMA_LAddr[channel] = VDMA_Addr[channel];
+        else
         {
-            int channel = byte&0x3; //0~3
-            VDMA_Modes[channelbase+channel] = byte&~0x3;
+            VDMA_LAddr[channel] = DPMI_MapMemory(VDMA_Addr[channel], VDMA_Size[channel]);
+            VDMA_LAddr[channel] += (VDMA_Addr[channel]-addr);
+            VDMA_Mapped[channel] = TRUE;
+        }
+    }
+}
+
+#define VDMA_Ummap(ch) VDMA_UpdateMMAP(ch, 0, 0, 1)
+#endif
+
+static BOOL VDMA_Callback(uint32_t vdma_handle, uint32_t flags, VDPMI_VDMA_State* state)
+{
+    int ch = -1;
+    for(int i = 0; i < countof(VDMA_Handles); ++i)
+    {
+        if(VDMA_Handles[i] == vdma_handle)
+        {
+            ch = i;
+            break;
+        }
+    }
+
+    if(ch == -1)
+        return TRUE;
+
+    VDMA_State[ch] = *state;
+
+    uint32_t bytes = VDMA_GetSize(ch);
+
+    if( VDMA_IsEnabled(ch) && (VDMA_State[ch].base_addr | VDMA_State[ch].page) && bytes)
+    {
+        //BOTH should be OK, the second is the standard way: always return physical addr, and do the mmap.
+        #if VDMA_USEMMAP //VDPMI uses identity map (EMS are guaratee to be mapped, only UMB without VDS is wrong)
+        uint32_t addr = VDMA_State[ch].base_addr | (VDMA_State[ch].page<<16);
+        VDMA_UpdateMMAP(ch, addr, bytes);
+        #else
+        //we can always use linear address without mmap
+        uint32_t la = 0, pa = 0, size = 0;
+        if(VDPMI_VDMA_GetRegionInfo(VDMA_Handles[ch], &la, &pa, &size))
+        {
+            //pa could be a buffer_id from VDS (behavior of ms VDMAD), and on such case only linear address is available
+            //so we don't need the pa and use la directly
+            VDMA_LAddr[ch] = la;
         }
         else
-            VDMA_Regs[base+port] = byte;
-    }
-    else if((port >= VDMA_REG_CH0_ADDR && port <= VDMA_REG_CH3_COUNTER) || (port >= VDMA_REG_CH4_ADDR && port <= VDMA_REG_CH7_COUNTER))
-    {
-        int channel = (port>>1);
-        int base = 0;
-
-        if((port >= VDMA_REG_CH4_ADDR && port <= VDMA_REG_CH7_COUNTER))
-        {
-            port = (port - VDMA_REG_CH4_ADDR)/2; //map to 0x0~0x7
-            base = 16;
-            channel = (port>>1) + 4;
-        }
-        //_LOG("base:%d port:%d\n", base, port);
-
-        //some programs (known duke3d, rott) doesn't write flipflop before access 16 bit data
-        //prevent unlrelated channel writes (e.g. floppy DMA accessed by BIOS) to change flipflop during program and cause crash (reading incorrect addresses)
-        //TODO: virtualize individual flipflop for each channel
-        if(VMDA_IS_CHANNEL_VIRTUALIZED(channel))
-        {
-            if(((VDMA_Regs[base+VDMA_REG_FLIPFLOP]++)&0x1) == 0)
-            {
-                VDMA_InIO[channel] = TRUE;
-                VDMA_Regs[base+port] = (VDMA_Regs[base+port]&~0xFF) | byte;
-            }
-            else
-            {
-                VDMA_Regs[base+port] = (VDMA_Regs[base+port]&~0xFF00) | (byte<<8);
-                VDMA_InIO[channel] = FALSE;
-                VDMA_DelayUpdate[channel] = FALSE;
-            }
-
-            if((port&0x1) == 0)//addr
-            {
-                VDMA_Index[channel] = 0;
-                VDMA_Addr[channel] = (VDMA_Addr[channel]&~0xFFFF) | VDMA_Regs[base+port];
-            }
-            else //counter
-                VDMA_CurCounter[channel] = VDMA_Counter[channel] = VDMA_Regs[base+port] + 1;
-        }
-    }
-    else if(port >= 0x80 && port <= 0x8F)//page registers 0x87~0x8F
-    {
-        int channel = VDMA_PortChannelMap[port-0x80];
-        if(channel != -1)
-        {
-            VDMA_PageRegs[channel] = byte;
-            VDMA_Index[channel] = 0;
-            VDMA_Addr[channel] &= 0xFFFF;
-            VDMA_Addr[channel] |= byte<<16;
-        }
+            VDMA_LAddr[ch] = 0;
+        #endif
     }
 
-    UntrappedIO_OUT(port, byte);
+    return FALSE; //no need to do DMA contrller IO
 }
 
-uint8_t VDMA_Read(uint16_t port)
-{
-    _LOG("VDMA read: %x\n", port);
-    int channel = -1;
-    if(port <= VDMA_REG_CH3_COUNTER) channel = (port>>1);
-    else if(port >= VDMA_REG_CH4_ADDR && port <= VDMA_REG_CH7_COUNTER) channel = ((port-VDMA_REG_CH4_ADDR)/4)+4;
-    else if(port>=0x80 && port <= 0x8F) channel = VDMA_PortChannelMap[port-0x80];
-
-    if(VMDA_IS_CHANNEL_VIRTUALIZED(channel))
-    {
-        if((port >= VDMA_REG_CH0_ADDR && port <= VDMA_REG_CH3_COUNTER) || (port >= VDMA_REG_CH4_ADDR && port <= VDMA_REG_CH7_COUNTER) )
-        {
-            int base = 0;
-            if((port >= VDMA_REG_CH4_ADDR && port <= VDMA_REG_CH7_COUNTER))
-            {
-                port = (port-VDMA_REG_CH4_ADDR)/2;
-                base = 16;
-            }
-            //_LOG("base:%d port:%d\n", base, port);
-
-            int value = VDMA_Regs[base+port];
-            _LOG("VDMA %s: %d\n", ((port&0x1) == 1) ? "counter" : "addr", value);
-            if(((VDMA_Regs[base+VDMA_REG_FLIPFLOP]++)&0x1) == 0)
-            {
-                VDMA_InIO[channel] = TRUE;
-                return value&0xFF;
-            }
-            else
-            {
-                uint8_t ret = ((value>>8)&0xFF);
-                if(VDMA_DelayUpdate[channel])
-                {
-                    int size_shift = channel <= 3 ? 0 : 1;
-                    int base2 = channel <= 3 ? (channel<<1) : 16+((channel-4)<<1);
-                    VDMA_Regs[base2+1] = VDMA_CurCounter[channel]-1; //update counter reg
-                    VDMA_Regs[base2] = VDMA_Addr[channel] + (VDMA_Index[channel]<<size_shift); //update addr reg
-                    VDMA_PageRegs[channel] = (VDMA_Addr[channel] + (VDMA_Index[channel]<<size_shift)) >> 16;
-                }
-                VDMA_InIO[channel] = FALSE;
-                VDMA_DelayUpdate[channel] = FALSE;
-                return ret;
-            }
-        }
-        else if(port >= VDMA_REG_CH3_PAGEADDR && port <= VDMA_REG_CH0_PAGEADDR || port >= VDMA_REG_CH7_PAGEADDR && port <= VDMA_REG_CH4_PAGEADDR)
-            return VDMA_PageRegs[channel];
-    }
-
-    uint8_t result = UntrappedIO_IN(port);
-
-    if(port == VDMA_REG_STATUS_CMD)
-    {
-        for(int i = 0; i < 8; ++i)
-        {
-            if(VMDA_IS_CHANNEL_VIRTUALIZED(i))
-            {
-                result &= ~((1<<i) | (1<<(i+4)));
-                result |= VDMA_Complete[i] ? (1<<i) : 0;
-                //result |= !VDMA_Complete[i] && VDMA_Index[i] != -1 && VDMA_Index[i] < VDMA_GetCounter(i) ? (1<<(i+4)) : 0;
-                VDMA_Complete[i] = 0; //clear on read
-            }
-        }
-        _LOG("VDMA status: %02x\n", result);
-    }
-    return result;
-}
-
-void VDMA_Virtualize(int channel, int enable)
+BOOL VDMA_Virtualize(int channel, BOOL enable)
 {
     if(channel >= 0 && channel <= 7)
     {
-        _LOG("VDMA channel: %d %s\n", channel, enable ? "enabled" : "disabled");
-        VDMA_VMask[channel] = enable ? 1: 0;
+        if(enable)
+            VDMA_Handles[channel] = VDPMI_VDMA_Virtualize(channel, &VDMA_Callback);
+        else
+        {
+            #if VDMA_USEMMAP
+            VDMA_Ummap(channel);
+            #endif
+
+            VDPMI_VDMA_Unvirtualize(VDMA_Handles[channel]);
+            VDMA_Handles[channel] = 0;
+        }
     }
+    return VDMA_Handles[channel] != 0;
+}
+
+void VDMA_InitIRQ(int channel)
+{
+    #if VDMA_GET_STATE_ACTIVELY
+    VDMA_StateOK[channel] = FALSE;
+    #endif
+}
+
+BOOL VDMA_IsEnabled(int channel)
+{
+    VDMA_CHECKSTATE(channel);
+    return (VDMA_State[channel].mask&(1<<channel)) == 0; //channel not masked?
 }
 
 uint32_t VDMA_GetAddress(int channel)
 {
-    int size = channel <= 3 ? 1 : 2;
-    uint32_t page = VDMA_Addr[channel]&0xFF0000; //page not /2
-    return (page | (VDMA_Addr[channel]&0xFFFF)*size); //addr reg for 16 bit is real addr/2.
+    return VDMA_LAddr[channel];
 }
 
 uint32_t VDMA_GetCounter(int channel)
 {
-    int size = channel <= 3 ? 1 : 2;
-    return VDMA_CurCounter[channel] * size; //counter for 16 bit is in words
+    VDMA_CHECKSTATE(channel);
+    return (VDMA_State[channel].cur_cnt + 1) << (channel >= 4 ? 1 : 0);
 }
 
-int32_t VDMA_GetIndex(int channel)
+uint32_t VDMA_GetIndex(int channel)
 {
-    int size = channel <= 3 ? 1 : 2;
-    return VDMA_Index[channel] * size;
+    VDMA_CHECKSTATE(channel);
+    //always +1 incase cur_cnt is 0xFFFF
+    return (uint32_t)((uint16_t)(VDMA_State[channel].base_cnt+1)) - (uint32_t)((uint16_t)(VDMA_State[channel].cur_cnt+1)) << (channel >= 4 ? 1 : 0);
 }
 
-int32_t VDMA_SetIndexCounter(int channel, int32_t index, int32_t counter)
+void VDMA_SetCounter(int channel, int32_t counter)
 {
-    const int size_shift = channel <= 3 ? 0 : 1;
-    int base = channel <= 3 ? (channel<<1) : 16+((channel-4)<<1);
+    VDMA_CHECKSTATE(channel);
+    counter >>= (channel >= 4 ? 1 : 0); //to real counts
+    --counter;
 
-    int max_index = (VDMA_Counter[channel]) << size_shift;
-    if(counter <= 0 || index >= max_index)
+    if(counter > VDMA_State[channel].base_cnt)
+        counter = VDMA_State[channel].base_cnt;
+    if(counter < 0)
     {
-        counter = 0x10000<<size_shift;
-        index = max_index;
-        VDMA_ToggleComplete(channel);
-        if(VDMA_GetAuto(channel))
-        {
-            index = 0;
-            counter = VDMA_Counter[channel]<<size_shift;
-        }
+        counter = 0xFFFF;
+        if(VDMA_IsAuto(channel))
+            counter = VDMA_State[channel].base_cnt;
     }
-    //_LOG("counter: %d, index: %d, size: %d\n", counter, index, size);
-    VDMA_CurCounter[channel] = counter >> size_shift;
-    VDMA_Index[channel] = index >> size_shift;
-    
-    if(!VDMA_InIO[channel])
-    {
-        //_LOG("VDMA channel: %d, addr: %x\n", channel, VDMA_Addr[channel]);
-        VDMA_Regs[base+1] = VDMA_CurCounter[channel]-1; //update counter reg
-        VDMA_Regs[base] = VDMA_Addr[channel] + (VDMA_Index[channel]<<size_shift); //update addr reg
-        VDMA_PageRegs[channel] = (VDMA_Addr[channel] + (VDMA_Index[channel]<<size_shift)) >> 16;
-    }
-    else
-        VDMA_DelayUpdate[channel] = TRUE;
-    //_LOG("cur counter: %d\n", counter);
-    return VDMA_Index[channel] << size_shift;
+    VDMA_State[channel].cur_cnt = counter;
+
+    uint32_t index_c = (uint32_t)((uint16_t)(VDMA_State[channel].base_cnt+1)) - (uint32_t)((uint16_t)(VDMA_State[channel].cur_cnt+1));
+    #if 0 //ISA DMA controller never changes page register.
+    uint32_t base = VDMA_State[channel].base_addr + (VDMA_State[channel].page<<16);
+    base += (uint16_t)(VDMA_State[channel].base_cnt - VDMA_State[channel].cur_cnt);
+    VDMA_State[channel].cur_addr = VDMA_State[channel].base_addr = base&0xFFFF;
+    VDMA_State[channel].page = (base>>16)&0xFF;
+    #else
+    VDMA_State[channel].cur_addr = VDMA_State[channel].base_addr + index_c;
+    #endif
+
+    VDPMI_VDMA_SetState(VDMA_Handles[channel], &VDMA_State[channel]);
 }
 
-int VDMA_GetAuto(int channel)
+uint32_t VDMA_GetSize(int channel)
 {
-    return VDMA_Modes[channel]&(1<<4);
+    return (VDMA_State[channel].base_cnt + 1) << (channel >= 4 ? 1 : 0);
 }
 
-int VDMA_GetWriteMode(int channel)
+int VDMA_IsAuto(int channel)
 {
-    return (VDMA_Modes[channel]&0x0C) == 0x04;
+    VDMA_CHECKSTATE(channel);
+    return VDMA_State[channel].mode&(1<<4);
 }
 
-void VDMA_ToggleComplete(int channel)
+int VDMA_IsWriteMode(int channel)
 {
-    VDMA_Complete[channel] = 1;
+    VDMA_CHECKSTATE(channel);
+    return (VDMA_State[channel].mode&0x0C) == 0x04;
 }
 
-void VDMA_WriteData(int channel, uint8_t data)
+int VDMA_WriteData(int channel, uint8_t data)
 {
-    if(VDMA_GetWriteMode(channel))
+    if(VDMA_IsWriteMode(channel))
     {
         uint32_t addr = VDMA_GetAddress(channel);
         int32_t index = VDMA_GetIndex(channel);
-        uint32_t laddr = addr;
+        uint32_t count = VDMA_GetCounter(channel);
         
-        if(addr>1024*1024)
-            laddr = DPMI_MapMemory(addr, 65536);
-
-        _LOG("dmaw: %x, %d\n", addr+index, data);
-        DPMI_LMemcpy(laddr+index, DPMI_PTR2L(&data), 1);
-
-        if(addr>1024*1024)
-            DPMI_UnmappMemory(laddr);
-        VDMA_SetIndexCounter(channel, index+1, VDMA_GetCounter(channel)-1);
+        if(count >= 1)
+        {
+            _LOG("dmaw: %x, %d c=%d\n", addr+index, data, count);
+            #if VDMA_USEMMAP
+            VDMA_UpdateMMAP(channel, addr, VDMA_GetSize(channel));
+            DPMI_LMemcpy(VDMA_LAddr[channel]+index, DPMI_PTR2L(&data), 1);
+            #else
+            if(VDMA_LAddr[channel]) DPMI_LMemcpy(VDMA_LAddr[channel]+index, DPMI_PTR2L(&data), 1); //VDMA_LAddr[channel] should be set valid on callback
+            #endif
+            VDMA_SetCounter(channel, count-1);
+            return 1;
+        }
     }
+    return 0;
 }

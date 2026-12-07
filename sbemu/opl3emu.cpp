@@ -1,6 +1,6 @@
 #include <malloc.h> //alloca
 #include "platform.h"
-#include "../utility.h"
+#include "fpus.h"
 #include "opl3emu.h"
 #include "dbopl.h"
 
@@ -34,13 +34,15 @@ static DBOPL::Chip* OPL3EMU_Chip;
 #if OPL3EMU_ACTIVE_DELAY
 static int OPL_Inactive;
 #endif
+static void(*OPL3EMU_StartEvent)(void);
 
-void OPL3EMU_Init(uint32_t samplerate)
+void OPL3EMU_Init(uint32_t samplerate, void(*StartPlayback)(void))
 {
     if(OPL3EMU_Chip)
         delete OPL3EMU_Chip;
     OPL3EMU_Chip = new DBOPL::Chip(true);
     OPL3EMU_Chip->Setup(samplerate);
+    OPL3EMU_StartEvent = StartPlayback;
 }
 
 int OPL3EMU_IsActive()
@@ -79,7 +81,7 @@ uint32_t OPL3EMU_PrimaryRead(uint32_t val)
 uint32_t OPL3EMU_PrimaryWriteIndex(uint32_t val)
 {
     OPL3EMU_IndexReg[OPL3EMU_PRIMARY] = OPL3EMU_Chip->WriteAddr(0x388, val);
-    return val;
+    return 0;
 }
 
 uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
@@ -92,7 +94,10 @@ uint32_t OPL3EMU_PrimaryWriteData(uint32_t val)
             OPL3EMU_TimerCtrlReg[1] = val;
     }
     OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_PRIMARY], val);
-    return val;
+
+    if(OPL3EMU_IsActive())
+        OPL3EMU_StartEvent();
+    return 0;
 }
 
 uint32_t OPL3EMU_SecondaryRead(uint32_t val)
@@ -110,7 +115,7 @@ uint32_t OPL3EMU_SecondaryWriteIndex(uint32_t val)
         OPL3EMU_ADLG_CtrlEnable = 0;
 
     OPL3EMU_IndexReg[OPL3EMU_SECONDARY] = OPL3EMU_Chip->WriteAddr(0x38A, val);
-    return val;
+    return 0;
 }
 
 uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
@@ -118,5 +123,8 @@ uint32_t OPL3EMU_SecondaryWriteData(uint32_t val)
     if(/*OPL3EMU_ADLG_CtrlEnable && */(OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLL_REG_INDEX || OPL3EMU_IndexReg[OPL3EMU_SECONDARY] == 0x100+OPL3EMU_ADLG_VOLR_REG_INDEX))
         OPL3EMU_ADLG_Volume[OPL3EMU_IndexReg[OPL3EMU_SECONDARY]-OPL3EMU_ADLG_VOLL_REG_INDEX] = val;
     OPL3EMU_Chip->WriteReg(OPL3EMU_IndexReg[OPL3EMU_SECONDARY], val);
-    return val;
+
+    if(OPL3EMU_IsActive())
+        OPL3EMU_StartEvent();
+    return 0;
 }
