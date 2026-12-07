@@ -71,7 +71,7 @@ ALSA_INCLUDES:= -I. -I./alsa_wrapper/include -I./alsa_wrapper/include/generated 
 
 ALSA_CFLAGS:= -Wno-address-of-packed-member -fplan9-extensions
 
-INCLUDES := -I./sbemu $(ALSA_INCLUDES)
+INCLUDES := -I./sbemu -I./alsa_wrapper $(ALSA_INCLUDES)
 DEFINES := $(ALSA_DEFINES) -DSBEMU -DDEBUG=$(DEBUG) -DMAIN_SBEMU_VER=\"$(VERSION)\"
 CFLAGS := -fcommon -march=i386 -ffast-math -O2 -flto $(ALSA_CFLAGS) $(INCLUDES) $(DEFINES)
 LDFLAGS := -lstdc++ -lm -Wno-attributes

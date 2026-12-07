@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <assert.h>
 #include "utility.h"
 
 // http://www.techhelpmanual.com/346-dos_environment.html
@@ -185,4 +186,151 @@ void* load_file(const char* file, uint32_t buff_offset, uint32_t* size)
     }
     fclose(fp);
     return buf;
+}
+
+
+static void cv_8bits_unsigned_to_signed(void *pcm,unsigned int samplenum)
+{
+ uint8_t *inptr=(uint8_t*)pcm;
+
+ do{
+  int32_t insamp=(int32_t)*inptr;
+  insamp-=128;
+  *((int8_t*)inptr)=(int8_t)insamp;
+  inptr++;
+ }while(--samplenum);
+}
+
+static void cv_8bits_signed_to_unsigned(void *pcm,unsigned int samplenum)
+{
+ int8_t *inptr=(int8_t *)pcm;
+
+ do{
+  int32_t insamp=(int32_t)*inptr;
+  insamp+=128;
+  *((uint8_t *)inptr)=(uint8_t)insamp;
+  inptr++;
+ }while(--samplenum);
+}
+
+//compress (32->24,32->16,32->8,24->16,24->8,16->8)
+static void cv_bits_down(void *pcm,unsigned int samplenum,unsigned int instep,unsigned int outstep)
+{
+ int8_t *inptr=(int8_t *)pcm;
+ int8_t *outptr=(int8_t *)pcm;
+ unsigned int skip=instep-outstep;
+
+ do{
+  unsigned int oi=outstep;
+  inptr+=skip;
+  do{
+   *outptr=*inptr;
+   outptr++;inptr++;
+  }while(--oi);
+ }while(--samplenum);
+}
+
+//expand (8->16,8->24,8->32,16->24,16->32,24->32)
+static void cv_bits_up(void *pcm,unsigned int samplenum,unsigned int instep,unsigned int outstep)
+{
+ int8_t *inptr=(int8_t *)pcm;
+ int8_t *outptr=(int8_t *)pcm;
+ inptr+=samplenum*instep;
+ outptr+=samplenum*outstep;
+
+ do{
+  unsigned int ii=instep;
+  unsigned int oi=outstep;
+  do{    //copy upper bits (bytes) to the right/correct place
+   inptr--;
+   outptr--;
+   *outptr=*inptr;
+   oi--;
+  }while(--ii);
+  do{    //fill lower bits (bytes) with zeroes
+   outptr--;
+   *outptr=0;
+  }while(--oi);
+ }while(--samplenum);
+}
+
+void cv_bits_n_to_m(void *pcm,unsigned int samplenum,unsigned int in_bytespersample,unsigned int out_bytespersample)
+{
+ if(out_bytespersample>in_bytespersample){
+  if(in_bytespersample==1)
+   cv_8bits_unsigned_to_signed(pcm,samplenum);
+  cv_bits_up(pcm,samplenum,in_bytespersample,out_bytespersample);
+ }else{
+  if(out_bytespersample<in_bytespersample){
+   cv_bits_down(pcm,samplenum,in_bytespersample,out_bytespersample);
+   if(out_bytespersample==1)
+    cv_8bits_signed_to_unsigned(pcm,samplenum);
+  }
+ }
+}
+
+//channels
+unsigned int cv_channels_1_to_n(int16_t *pcm_sample,unsigned int samplenum,unsigned int newchannels,unsigned int bytespersample)
+{
+ register unsigned int i,ch,b;
+ int8_t *pcms=((int8_t *)pcm_sample)+(samplenum*bytespersample);
+ int8_t *pcmt=((int8_t *)pcm_sample)+(samplenum*bytespersample*newchannels);
+
+ for(i=samplenum;i;i--){
+  pcms-=bytespersample;
+  for(ch=newchannels;ch;ch--){
+   pcmt-=bytespersample;
+   for(b=0;b<bytespersample;b++)
+    pcmt[b]=pcms[b];
+  }
+ }
+ return (samplenum*newchannels);
+}
+
+
+unsigned int mixer_speed_lq(int16_t* dest, unsigned int destsample, const int16_t* source, unsigned int sourcesample, unsigned int channels, unsigned int samplerate, unsigned int newrate)
+{
+ if(!sourcesample)
+  return 0;
+
+ const unsigned int instep=((samplerate/newrate)<<12) | (((4096*(samplerate%newrate)-1)/(newrate-1))&0xFFF);
+ const unsigned int total = sourcesample>>(channels-1);
+ //const unsigned int inend=(total - 1) << 12; //for n samples, interpolation n-1 steps
+ const unsigned int inend=total << 12; //beta6rc2: revert to 1.0beta3: this provide better buffer size alignment to improve timing & performance
+ int16_t *pcm; int16_t const* intmp;
+ unsigned int inpos = 0;
+ assert(((sourcesample/channels)&0xFFF00000) == 0); //too many samples, need other approches.
+ unsigned int buffcount = max(((unsigned long long)max(sourcesample,512)*newrate+samplerate-1)/samplerate,max(sourcesample,512))*2+32;
+ assert(buffcount <= destsample);
+ int16_t* buff = dest;
+
+ pcm = buff;
+ intmp = source;
+
+ do{
+  int m1,m2;
+  unsigned int ipi,ch;
+  const int16_t *intmp1,*intmp2;
+  ipi = inpos >> 12;
+  m2=inpos&0xFFF;
+  m1=4096-m2;
+  ch=channels;
+  ipi <<= (ch-1);
+  intmp1=intmp+ipi;
+  //intmp2=intmp1+ch;
+  intmp2=ipi < total-ch ? intmp1+ch : intmp1; //beta6rc2: revert to 1.0beta3: this provide better buffer size alignment to improve timing & performance
+  do{
+   *pcm++= ((*intmp1++)*m1+(*intmp2++)*m2)/4096;// >> 12; //don't use shift, signed right shift impl defined, maybe logical shift
+  }while(--ch);
+  inpos+=instep;
+
+  if(pcm - buff >= destsample) //check overflow
+  {
+    assert(FALSE);
+    return pcm - buff;
+  }
+ }while(inpos<inend);
+ //_LOG("MIXER_SPEED_LQ: %d, %d\n", pcm-buff, buffcount);
+ assert(pcm-buff <= buffcount);
+ return pcm - buff;
 }
