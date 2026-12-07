@@ -1918,11 +1918,12 @@ static BOOL MAIN_TSR_Interrupt()
                         MAIN_MPUIODT[1].handler = &VMPU_MPU; //331
                     }
                     else
+#endif //SBEMU_VMPU
                     {
                         MAIN_MPUIODT[0].handler = &MAIN_MPU_330; //330
                         MAIN_MPUIODT[1].handler = &MAIN_MPU_331; //331
                     }
-#endif
+
                     for(int i = 0; i < countof(MAIN_MPUIODT); ++i) MAIN_MPUIODT[i].port = MAIN_Options[OPT_MPUADDR].value+i;
                     VDPMI_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT);
                 }
