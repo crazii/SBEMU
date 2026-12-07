@@ -1311,8 +1311,11 @@ static int SBLIVE_adetect(struct mpxplay_audioout_info_s *aui)
  sblive_select_mixer(card);
 
  // EMU10K1 has its own MPU-401 UART (MUDATA/MUCMD) wired to the gameport MIDI pins
- if((card->chips&EMU_CHIPS_10K1) && (!aui->card_select_index_mpu401 || aui->card_select_index_mpu401 == aui->card_test_index)){
-  aui->mpu401_port = card->iobase + MUDATA;
+ if((card->chips&(EMU_CHIPS_10K1|EMU_CHIPS_10K2)) && (!aui->card_select_index_mpu401 || aui->card_select_index_mpu401 == aui->card_test_index)){
+  if(card->chips&EMU_CHIPS_10K1)
+    aui->mpu401_port = card->iobase + MUDATA;
+  else
+    aui->mpu401_port = A_MUDATA1; //not used, hard coded in MPU functions
   aui->mpu401 = 1;
  }
 
@@ -1415,6 +1418,32 @@ static int SBLIVE_IRQRoutine(struct mpxplay_audioout_info_s *aui)
  return card->driver_funcs->interrupt_isr(card);
 }
 
+uint8_t emu10kx_mpu401_read (struct mpxplay_audioout_info_s *aui, unsigned int idx)
+{
+  struct emu10k1_card *card=aui->card_private_data;
+  if(card->chips&EMU_CHIPS_10K1)
+    return ioport_mpu401_read(aui, idx);
+  else if(card->chips&EMU_CHIPS_10K2) //Audigy (non p16v - p16v does not have MPU support)
+  {
+    uint32_t regptr = ((/*aui->mpu401_port*/A_MUDATA1+idx) << 16); //70-71: gameport, 72:73: audigy drive
+    outl(card->iobase + PTR , regptr);
+    return inl(card->iobase + DATA)&0xFF;
+  }
+}
+
+void emu10kx_mpu401_write (struct mpxplay_audioout_info_s *aui, unsigned int idx, uint8_t data)
+{
+  struct emu10k1_card *card=aui->card_private_data;
+  if(card->chips&EMU_CHIPS_10K1)
+    return ioport_mpu401_write(aui, idx, data);
+  else if(card->chips&EMU_CHIPS_10K2) //Audigy (non p16v - p16v does not have MPU support)
+  {
+    uint32_t regptr = ((/*aui->mpu401_port*/A_MUDATA1+idx) << 16); //70-71: gameport, 72:73: audigy drive
+    outl(card->iobase + PTR , regptr);
+    outl(card->iobase + DATA, data);
+  }
+}
+
 one_sndcard_info SBLIVE_sndcard_info={
  "SB Live!/Audigy",
  SNDCARD_LOWLEVELHAND|SNDCARD_INT08_ALLOWED,
@@ -1444,8 +1473,8 @@ one_sndcard_info SBLIVE_sndcard_info={
 
  NULL,
  NULL,
- &ioport_mpu401_write,
- &ioport_mpu401_read,
+ &emu10kx_mpu401_write,
+ &emu10kx_mpu401_read,
 };
 
 static void sblive_select_mixer(struct emu10k1_card *card)
