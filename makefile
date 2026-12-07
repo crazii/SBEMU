@@ -23,7 +23,6 @@ ALSA_DEFINES := -D__KERNEL__ -D__DISABLE_EXPORTS -DCONFIG_X86_32 \
 				-DCONFIG_I2C \
 				-DCONFIG_GPIOLIB_LEGACY \
 				-DCONFIG_GPIOLIB \
-				-DCONFIG_SND_PROC_FS \
 				-DCONFIG_SND_JACK \
 				-DCONFIG_SOUNDWIRE \
 				-DCONFIG_SND_SEQUENCER \
@@ -73,7 +72,7 @@ ALSA_CFLAGS:= -Wno-address-of-packed-member -fplan9-extensions
 
 INCLUDES := -I./sbemu -I./alsa_wrapper $(ALSA_INCLUDES)
 DEFINES := $(ALSA_DEFINES) -DSBEMU -DDEBUG=$(DEBUG) -DMAIN_SBEMU_VER=\"$(VERSION)\"
-CFLAGS := -fcommon -march=i386 -ffast-math -O2 -flto $(ALSA_CFLAGS) $(INCLUDES) $(DEFINES)
+CFLAGS := -fcommon -march=i386 -ffast-math -O2 -std=gnu11 $(ALSA_CFLAGS) $(INCLUDES) $(DEFINES)
 LDFLAGS := -lstdc++ -lm -Wno-attributes
 
 ifeq ($(DEBUG),0)
@@ -96,7 +95,6 @@ VPATH += sbemu/dpmi
 all: $(TARGET)
 
 ALSA_SRC := $(shell find ./alsa -type f -name "*.c")
-ALSA_SRC := $(shell find . -type f -name "*.c")
 
 #some .c files are included in another .c file, thus excluded in build.
 ALSA_SRC_EXCLUDE := ./alsa/sound/aoa/core/gpio-pmf.c \
@@ -177,8 +175,8 @@ ALSA_SRC_EXCLUDE := ./alsa/sound/aoa/core/gpio-pmf.c \
 					./alsa/sound/soc/ux500/ux500_msp_dai.c \
 					./alsa/sound/soc/codecs/cs35l56-shared-test.c \
 					./alsa/sound/soc/codecs/cs42l43-sdw.c \
-					./alsa/sound/soc/codecs/pm4125-sdw.c
-					
+					./alsa/sound/soc/codecs/pm4125-sdw.c \
+					./alsa/sound/synth/emux/emux_proc.c					
 
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/core/oss -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/core/seq/oss -type f -name "*.c")
@@ -199,10 +197,12 @@ ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/spear -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/sparc -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/usb -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/virtio -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/xen -type f -name "*.c")
 
 ALSA_SRC := $(filter-out $(ALSA_SRC_EXCLUDE), $(ALSA_SRC))
 
-ALSA_WRAPPER_SRC := 
+ALSA_WRAPPER_SRC := alsa_wrapper/dummy.c \
+		alsa_wrapper/mm.c
 
 SBEMU_SRC := sbemu/dbopl.cpp \
 	     sbemu/opl3emu.cpp \
