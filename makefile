@@ -46,6 +46,7 @@ CARDS_SRC := mpxplay/au_cards/ac97_def.c \
 	     mpxplay/au_cards/sc_null.c \
 	     mpxplay/au_cards/sc_ymf.c \
 		 mpxplay/au_cards/sc_cs4281.c \
+	     mpxplay/au_cards/sc_cs5535.c \
 
 CTXFI_SRC := drivers/ctxfi/ctsrc.c \
              drivers/ctxfi/ctresource.c \

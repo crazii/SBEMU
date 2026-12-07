@@ -67,6 +67,7 @@ extern one_sndcard_info ALLEGRO_sndcard_info;
 extern one_sndcard_info YMF_sndcard_info;
 extern one_sndcard_info YMFSB_sndcard_info;
 extern one_sndcard_info CS4281_sndcard_info;
+extern one_sndcard_info CS5535_sndcard_info;
 #ifndef SBEMU
 extern one_sndcard_info ESS_sndcard_info;
 extern one_sndcard_info WSS_sndcard_info;
@@ -153,6 +154,9 @@ static one_sndcard_info *all_sndcard_info[]={
 #endif
 #ifdef AU_CARDS_LINK_CS4281
  &CS4281_sndcard_info,
+#endif
+#ifdef AU_CARDS_LINK_CS5535
+ &CS5535_sndcard_info,
 #endif
 #ifdef AU_CARDS_LINK_GUS
  &GUS_sndcard_info,
