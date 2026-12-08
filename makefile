@@ -190,7 +190,7 @@ ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/usb -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/virtio -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/xen -type f -name "*.c")
 
-
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/sdca -type f -name "*.c") #do we need morden SDCA?
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/au1x -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/fsl -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/pxa -type f -name "*.c")
