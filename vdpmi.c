@@ -162,8 +162,8 @@ static void __attribute__((naked)) VDPMI_TrapHandlerWrapper()
     ); //restore stack
 
     __asm__ __volatile__(
-        "testl $0x80000000, %0 \n\t" //IOTRAP_CHAIN_PREVIOUS
-        "jnz 1f \n\t"
+        "cmp $0xF0000000, %0 \n\t" //IOTRAP_CHAIN_PREVIOUS
+        "je 1f \n\t"
         "andl $0x7FFFFFFF, %0 \n\t"
         "movl %0, %%ss:8(%%esp) \n\t" //inval
         "lret \n\t" //retf

@@ -34,6 +34,6 @@ uint8_t UntrappedIO_IN(uint16_t port);
 //this is needed to call builtin port trap handlers of VDPMI.
 //IOTRAP_CHAIN_PREVIOUS is generally needed for port 40h-43h, and all DMA ports,
 //because those are handled by VDPMI.
-#define IOTRAP_CHAIN_PREVIOUS 0x80000000
+#define IOTRAP_CHAIN_PREVIOUS 0xF0000000
 
 #endif
