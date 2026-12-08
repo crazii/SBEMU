@@ -13,6 +13,11 @@ void *kmalloc(size_t size, gfp_t flags)
     return malloc(size);
 }
 
+void *__kmalloc_noprof(DECL_TOKEN_PARAMS(size, token), gfp_t flags)
+{
+    return malloc(size);
+}
+
 void kfree(const void *objp)
 {
     return free((void*)objp);

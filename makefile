@@ -97,11 +97,7 @@ all: $(TARGET)
 ALSA_SRC := $(shell find ./alsa -type f -name "*.c")
 
 #some .c files are included in another .c file, thus excluded in build.
-ALSA_SRC_EXCLUDE := ./alsa/sound/aoa/core/gpio-pmf.c \
-					./alsa/sound/aoa/soundbus/i2sbus/control.c \
-					./alsa/sound/aoa/soundbus/i2sbus/core.c \
-					./alsa/sound/aoa/soundbus/i2sbus/pcm.c \
-					./alsa/sound/aoa/codecs/tas.c \
+ALSA_SRC_EXCLUDE :=  \
 					./alsa/sound/aoa/codecs/onyx.c \
 					./alsa/sound/core/control_compat.c \
 					./alsa/sound/core/hwdep_compat.c \
@@ -115,6 +111,11 @@ ALSA_SRC_EXCLUDE := ./alsa/sound/aoa/core/gpio-pmf.c \
 					./alsa/sound/core/info_oss.c \
 					./alsa/sound/core/sound_oss.c \
 					./alsa/sound/core/sound_kunit.c \
+					./alsa/sound/core/info.c \
+					./alsa/sound/core/seq/seq_info.c \
+					./alsa/sound/drivers/opl4/opl4_proc.c \
+					./alsa/sound/hda/common/proc.c \
+					./alsa/sound/pci/ac97/ac97_proc.c \
 					./alsa/sound/hda/codecs/side-codecs/cirrus_scodec_test.c \
 					./alsa/sound/pci/ac97/ac97_patch.c \
 					./alsa/sound/pci/au88x0/au88x0_core.c \
@@ -166,13 +167,6 @@ ALSA_SRC_EXCLUDE := ./alsa/sound/aoa/core/gpio-pmf.c \
 					./alsa/sound/soc/soc-topology-test.c \
 					./alsa/sound/soc/soc-usb.c \
 					./alsa/sound/soc/sof/sof-client.c \
-					./alsa/sound/soc/ti/davinci-evm.c \
-					./alsa/sound/soc/ti/n810.c \
-					./alsa/sound/soc/ti/omap3pandora.c \
-					./alsa/sound/soc/ti/osk5912.c \
-					./alsa/sound/soc/ti/rx51.c \
-					./alsa/sound/soc/ux500/mop500.c \
-					./alsa/sound/soc/ux500/ux500_msp_dai.c \
 					./alsa/sound/soc/codecs/cs35l56-shared-test.c \
 					./alsa/sound/soc/codecs/cs42l43-sdw.c \
 					./alsa/sound/soc/codecs/pm4125-sdw.c \
@@ -182,22 +176,52 @@ ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/core/oss -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/core/seq/oss -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/firewire -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/hda/codecs/helpers -type f -name "*.c") #included/inlined
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/isa -type f -name "*.c")
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/mips -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/oss -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/mips -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/parisc -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/ppc -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/arm -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/atmel -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/aoa -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/sparc -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/sh -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/isa -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/usb -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/virtio -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/xen -type f -name "*.c")
+
+
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/au1x -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/fsl -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/pxa -type f -name "*.c")
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/renesas -type f -name "*.c") #CONFIG_CPU_SUBTYPE_SH7760/CONFIG_CPU_SUBTYPE_SH7780
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/sprd -type f -name "*.c") #CONFIG_SND_SOC_SPRD_MCDT
 ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/spear -type f -name "*.c")
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/sparc -type f -name "*.c")
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/usb -type f -name "*.c")
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/virtio -type f -name "*.c")
-ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/xen -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/qcom -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/mediatek -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/rockchip -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/samsung -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/ti -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/bcm -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/meson -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/tegra -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/hisilicon -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/apple -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/renesas -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/stm -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/atmel -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/kirkwood -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/pxa -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/mxs -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/cirrus -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/ux500 -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/jz4740 -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/img -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/loongson -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/starfive -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/sophgo -type f -name "*.c")
+ALSA_SRC_EXCLUDE += $(shell find ./alsa/sound/soc/xtensa -type f -name "*.c")
+
 
 ALSA_SRC := $(filter-out $(ALSA_SRC_EXCLUDE), $(ALSA_SRC))
 
