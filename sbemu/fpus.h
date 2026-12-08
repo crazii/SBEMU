@@ -18,7 +18,7 @@ extern int fpu_state_saved_int;
 extern int fpu_state_saved_io;
 
 //fpu state save for interrupts
-inline void FPUSS_INT()
+static inline void FPUSS_INT()
 {
     if(!fpu_state_saved_int)
     {
@@ -28,7 +28,7 @@ inline void FPUSS_INT()
 }
 
 //fpu state restore
-inline void FPUSR_INT()
+static inline void FPUSR_INT()
 {
     if(fpu_state_saved_int)
     {
@@ -39,7 +39,7 @@ inline void FPUSR_INT()
 
 
 //fpu state save for IO traps
-inline void FPUSS_IO()
+static inline void FPUSS_IO()
 {
     if(!fpu_state_saved_io)
     {
@@ -49,7 +49,7 @@ inline void FPUSS_IO()
 }
 
 //fpu state restore
-inline void FPUSR_IO()
+static inline void FPUSR_IO()
 {
     if(fpu_state_saved_io)
     {

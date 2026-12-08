@@ -10,7 +10,7 @@ extern "C"
 {
 #endif
 
-inline int is_path_abs(const char* path)
+static inline int is_path_abs(const char* path)
 {
     return path[0] == '\\' || path[1] == ':';
 }
