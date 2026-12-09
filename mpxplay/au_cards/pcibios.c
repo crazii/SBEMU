@@ -81,15 +81,16 @@ uint8_t    pcibios_FindDevice(uint16_t wVendor, uint16_t wDevice, pci_config_s *
 
 #endif//_MSC_VER
 
-uint8_t pcibios_search_devices(pci_device_s devices[],pci_config_s *ppkey)
+uint8_t pcibios_search_devices(pci_device_s devices[],pci_config_s *ppkey, int* index)
 {
  if(pcibios_GetBus()){
-  unsigned int i=0;
+  unsigned int i=*index;
   while(devices[i].vendor_id){
    if(pcibios_FindDevice(devices[i].vendor_id,devices[i].device_id,ppkey)==PCI_SUCCESSFUL){
     if(ppkey){
      ppkey->device_name=devices[i].device_name;
      ppkey->device_type=devices[i].device_type;
+     *index = i;
     }
     return PCI_SUCCESSFUL;
    }

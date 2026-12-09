@@ -255,6 +255,8 @@ typedef struct mpxplay_audioout_info_s{
  struct one_sndcard_info *card_handler; // function structure of the card
  void *card_private_data;        // extra private datas can be pointed here (with malloc)
  unsigned char  card_irq;
+ int card_subindex;         //current subindex for the same driver, for multiple devices of the same driver.
+                            //added for SBEMU but not only works for SBEMU, and needs change pcibios interface, so its not guarded by SBEMU
 #ifndef SBEMU
  unsigned short card_type;
  unsigned short card_port;

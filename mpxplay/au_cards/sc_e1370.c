@@ -441,7 +441,7 @@ static int ES1370_adetect(struct mpxplay_audioout_info_s *aui)
  if(!card->pci_dev)
   goto err_adetect;
 
- if(pcibios_search_devices(es1370_devices,card->pci_dev)!=PCI_SUCCESSFUL)
+ if(pcibios_search_devices(es1370_devices,card->pci_dev, &aui->card_subindex)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
  mpxplay_debugf(ENS_DEBUG_OUTPUT,"ES1370_adetect: known card found, enable PCI io and busmaster");

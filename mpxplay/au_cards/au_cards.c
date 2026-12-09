@@ -337,10 +337,13 @@ auinit_retry:
   if(!aui->card_handler || (aui->card_controlbits&AUINFOS_CARDCNTRLBIT_TESTCARD)){
    asip=&all_sndcard_info[0];
    aui->card_handler=*asip;
+   int detected;
 #ifdef SBEMU
    initaui.card_test_index = aui->card_test_index = 1;
 #endif
+  initaui.card_subindex = aui->card_subindex = 0;
    do{
+    detected = FALSE;
     aui->pcm = 1;
     aui->fm = aui->mpu401 = 0;
     if(aui->card_handler->card_detect){
@@ -349,7 +352,7 @@ auinit_retry:
       && (!(aui->card_handler->infobits&SNDCARD_LOWLEVELHAND) || !iswin9x)
 #endif
      ){
-      if(carddetect(aui,0)){
+      if((detected=carddetect(aui,0))){
         aucardsdbg("detected %d (want %d)\n", aui->card_test_index, aui->card_select_index);
 #ifdef SBEMU
         if (!(aui->card_controlbits&AUINFOS_CARDCNTRLBIT_TESTCARD)) {
@@ -404,9 +407,17 @@ auinit_retry:
       }
      }
     }
-    asip++;
-    *aui = initaui;
-    aui->card_handler=*asip;
+    if(detected)
+    {
+      aui->card_test_index = initaui.card_test_index; //advance index for user interface
+      ++aui->card_subindex; //try next devices for the same driver
+    }
+    else
+    {
+      *aui = initaui;
+       aui->card_handler=*(++asip);
+       aui->card_subindex = 0;
+    }
    }while(aui->card_handler);
    if (detectedaui.pcm) {
     *aui = detectedaui;
