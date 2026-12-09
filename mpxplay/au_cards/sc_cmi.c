@@ -658,7 +658,7 @@ static int CMI8X38_adetect(struct mpxplay_audioout_info_s *aui)
  if(!card->pci_dev)
   goto err_adetect;
 
- if(pcibios_search_devices(cmi_devices,card->pci_dev)!=PCI_SUCCESSFUL)
+ if(pcibios_search_devices(cmi_devices,card->pci_dev, &aui->card_subindex)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
  pcibios_set_master(card->pci_dev);

@@ -46,7 +46,7 @@ int au_linux_find_card (struct mpxplay_audioout_info_s *aui, struct au_linux_car
   if (!card->pci_dev)
     goto err;
 
-  if (pcibios_search_devices(devices, card->pci_dev) != PCI_SUCCESSFUL)
+  if (pcibios_search_devices(devices, card->pci_dev, &aui->card_subindex) != PCI_SUCCESSFUL)
     goto err;
 
   card->linux_pci_dev = pds_zalloc(sizeof(struct pci_dev));

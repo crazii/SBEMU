@@ -1460,7 +1460,7 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
  card->pci_dev=(struct pci_config_s *)pds_calloc(1,sizeof(struct pci_config_s));
  if(!card->pci_dev)
   goto err_adetect;
- if(pcibios_search_devices(intelhda_devices,card->pci_dev)!=PCI_SUCCESSFUL)
+ if(pcibios_search_devices(intelhda_devices,card->pci_dev, &aui->card_subindex)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
  card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);

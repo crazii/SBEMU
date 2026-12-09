@@ -585,7 +585,7 @@ static int CS4281_adetect(struct mpxplay_audioout_info_s *aui)
  if(!card->pci_dev)
   goto err_adetect;
 
- if(pcibios_search_devices(cs4281_devices,card->pci_dev)!=PCI_SUCCESSFUL)
+ if(pcibios_search_devices(cs4281_devices,card->pci_dev, &aui->card_subindex)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
  mpxplay_debugf(CS4281_DEBUG_OUTPUT,"CS4281_adetect: known card found, enable PCI io and busmaster");

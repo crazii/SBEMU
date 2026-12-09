@@ -106,7 +106,7 @@ typedef struct pci_device_s{
 
 //uint8_t  pcibios_GetBus(void);
 uint8_t     pcibios_FindDevice(uint16_t, uint16_t, pci_config_s *);
-uint8_t  pcibios_search_devices(pci_device_s devices[],pci_config_s *);
+uint8_t  pcibios_search_devices(pci_device_s devices[],pci_config_s *, int* index); //index: start search index into devices, will altered if found one
 uint8_t     pcibios_ReadConfig_Byte (pci_config_s *, uint16_t);
 uint16_t pcibios_ReadConfig_Word (pci_config_s *, uint16_t);
 uint32_t pcibios_ReadConfig_Dword(pci_config_s *, uint16_t);
