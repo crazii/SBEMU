@@ -52,6 +52,7 @@ static void aucards_get_cpuusage_int08(void);
 
 #ifdef __DOS__
 extern one_sndcard_info ES1371_sndcard_info;
+extern one_sndcard_info ES1370_sndcard_info;
 extern one_sndcard_info ICH_sndcard_info;
 extern one_sndcard_info IHD_sndcard_info;
 extern one_sndcard_info VIA82XX_sndcard_info;
@@ -130,6 +131,9 @@ static one_sndcard_info *all_sndcard_info[]={
 #endif
 #ifdef AU_CARDS_LINK_ES1371
  &ES1371_sndcard_info,
+#endif
+#ifdef AU_CARDS_LINK_ES1370
+ &ES1370_sndcard_info,
 #endif
 #ifdef AU_CARDS_LINK_CTXFI
  &CTXFI_sndcard_info,
