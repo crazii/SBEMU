@@ -49,6 +49,7 @@ USB Audio (experimental), by Lukasz Bolesta with the help of Claude:
  * OPL3 passthrough to Hardware FM if it's present on the PCI sound card.
  * MPU401 UART emulation, or passthrough to PCI sound card if supported.
  * MPU401 Soundfont2 emulation, original code by [Cacodemon345](https://github.com/Cacodemon345/VSBHDASF)
+ * MPU401 intelligent mode emulation, based on [DOSBox](https://www.dosbox.com/), ported by [Plombo](https://github.com/Plombo)
  * PC Speaker emulation via [pc-speaker](https://github.com/andersrodrig/sbemu) by [andersrodrig](https://github.com/andersrodrig)
 
 

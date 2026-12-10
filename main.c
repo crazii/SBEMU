@@ -13,6 +13,7 @@
 #include <sbemucfg.h>
 #include <pic.h>
 #include <opl3emu.h>
+#include <mpu401.h>
 #include <vdma.h>
 #include <virq.h>
 #include <sbemu.h>
@@ -251,6 +252,43 @@ static uint32_t MAIN_MPU_330(uint32_t port, uint32_t val, uint32_t out)
   }
 #endif
   if (out) {
+    MPU401_WriteData(val);
+    return 0;
+  } else {
+    return MPU401_ReadData();
+  }
+}
+static uint32_t MAIN_MPU_331(uint32_t port, uint32_t val, uint32_t out)
+{
+#if MPU_DEBUG
+  if (mpu_debug) {
+    if (out) {
+      DBG_Logi("s%x\n", val);
+    } else {
+      if (mpu_dbg_ctr < 10 && mpu_state <= 2) {
+        DBG_Logi("sr%x\n", mpu_state);
+        mpu_dbg_ctr++;
+      }
+    }
+  }
+#endif
+  if (out) {
+    MPU401_WriteCommand(val);
+#if MPU_DEBUG
+    if (val == 0xff) { // Reset
+      mpu_dbg_ctr = 0;
+    } else if (val == 0x3f) { // UART mode
+      mpu_dbg_ctr = 0;
+    }
+#endif
+    return 0;
+  }
+  return MPU401_ReadStatus();
+}
+
+static uint32_t UART_MPU_330(uint32_t port, uint32_t val, uint32_t out)
+{
+  if (out) {
     if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_write)
       mpu401_aui.card_handler->card_mpu401_write(&mpu401_aui, 0, (uint8_t)(val & 0xff));
     ser_putbyte((int)(val & 0xff));
@@ -277,32 +315,14 @@ static uint32_t MAIN_MPU_330(uint32_t port, uint32_t val, uint32_t out)
       return val;
   }
 }
-static uint32_t MAIN_MPU_331(uint32_t port, uint32_t val, uint32_t out)
+static uint32_t UART_MPU_331(uint32_t port, uint32_t val, uint32_t out)
 {
-#if MPU_DEBUG
-  if (mpu_debug) {
-    if (out) {
-      DBG_Logi("s%x\n", val);
-    } else {
-      if (mpu_dbg_ctr < 10 && mpu_state <= 2) {
-        DBG_Logi("sr%x\n", mpu_state);
-        mpu_dbg_ctr++;
-      }
-    }
-  }
-#endif
   if (out) {
     if (mpu401_aui.mpu401 && mpu401_aui.card_handler->card_mpu401_write)
       mpu401_aui.card_handler->card_mpu401_write(&mpu401_aui, 1, (uint8_t)(val & 0xff));
     if (val == 0xff) { // Reset
-#if MPU_DEBUG
-      mpu_dbg_ctr = 0;
-#endif
       mpu_state = 1;
     } else if (val == 0x3f) { // UART mode
-#if MPU_DEBUG
-      mpu_dbg_ctr = 0;
-#endif
       mpu_state = 2;
     }
     return 0;
@@ -317,6 +337,10 @@ static uint32_t MAIN_MPU_331(uint32_t port, uint32_t val, uint32_t out)
   } else {
     return 0;
   }
+}
+
+static uint32_t UART_MPU_IO(uint32_t port, uint32_t val, uint32_t out) {
+    return (port & 1) ? UART_MPU_331(port, val, out) : UART_MPU_330(port, val, out);
 }
 
 static QEMM_IODT MAIN_MPUIODT[2] =
@@ -481,7 +505,9 @@ struct MAIN_OPT
     "/SCMPU", "Select MPU-401 sound card index in list (/SCL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
     "/SC", "Select sound card index in list (/SCL)", 0, MAIN_SETCMD_HIDDEN|MAIN_SETCMD_BASE10,
     "/R", "Reset sound card driver", 0, MAIN_SETCMD_HIDDEN,
-    "/P", "UART mode MPU-401 IO address [*]", 0x330, 0,
+    "/P", "MPU-401 IO address [*]", 0x330, 0,
+    "/MINT", "Enable MPU-401 intelligent mode (0=UART only, 1=enabled)", 1, 0,
+    "/MIRQ", "Intelligent mode MPU-401 IRQ number (0 to disable, 5, 7, or 9 to enable)", 9, 0,
     "/MCOM", "UART mode MPU-401 COM port (1=COM1, 2=COM2, 3=COM3, 4=COM4, 9:HW MPU only, otherwise base address)", 9, 0,
     "/COML", "List installed COM ports", 0, MAIN_SETCMD_HIDDEN,
 #if MPU_DEBUG
@@ -521,6 +547,8 @@ enum EOption
     OPT_SC,
     OPT_RESET,
     OPT_MPUADDR,
+    OPT_MPUINTEL,
+    OPT_MPUIRQ,
     OPT_MPUCOMPORT,
     OPT_COMPORTLIST,
 #if MPU_DEBUG
@@ -1063,7 +1091,7 @@ int main(int argc, char* argv[])
 
             const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
             char fullpath[_MAX_PATH];
-            if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf) ) )
+            if( VMPU_Init(0x330, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf) ) )
             {
                 MAIN_CPrintf(LIGHTGRAY, "MPU voices: %d, SoundFont: ", MAIN_Options[OPT_VMPU_VOICES].value);
                 MAIN_CPrintf(LIGHTBLUE, "%s\n", fullpath);
@@ -1075,9 +1103,6 @@ int main(int argc, char* argv[])
                 MAIN_VMPU_ALLOCMEM();
                 #endif
             }
-            //always set
-            MAIN_MPUIODT[0].handler = &VMPU_MPU; //330
-            MAIN_MPUIODT[1].handler = &VMPU_MPU; //331
         }
 #endif
 
@@ -1095,13 +1120,42 @@ int main(int argc, char* argv[])
 
         const char *emutype = mpu401_aui.mpu401 ? "hardware" : "emulation";
         char hwdesc[64];
+        bool intelligent = MAIN_Options[OPT_MPUINTEL].value;
         hwdesc[0] = '\0';
         if (mpu401_aui.mpu401)
           sprintf(hwdesc, "(%d:%s)", mpu401_aui.card_test_index, mpu401_aui.card_handler->shortname);
-        printf("MPU-401 UART %s%s at address %x: ",
-               emutype, hwdesc, MAIN_Options[OPT_MPUADDR].value);
+        printf("MPU-401 UART %s%s", emutype, hwdesc);
+        if (!intelligent)
+            printf(" at port %x", MAIN_Options[OPT_MPUADDR].value);
+        printf(": ");
         MAIN_Print_Enabled_Newline(true);
+
+        // initialize the intelligent MPU-401 emulation
+#if SBEMU_VMPU
+        if(VMPU_ENABLED)
+            MPU401_Init(intelligent, VMPU_MPU);
+        else
+#endif
+        MPU401_Init(intelligent, UART_MPU_IO);
+
+        // check for MPU IRQ conflict with sound card
+        if(intelligent && aui.card_irq == MAIN_Options[OPT_MPUIRQ].value)
+        {
+            MAIN_CPrintf(YELLOW, "Sound card IRQ %d conflicts with MPU IRQ %d. Disabling MPU IRQ.\n", aui.card_irq, aui.card_irq);
+            MAIN_Options[OPT_MPUIRQ].value = 0;
+        }
+
+        if(intelligent)
+        {
+            printf("MPU-401 intelligent mode emulation at port %x", MAIN_Options[OPT_MPUADDR].value);
+            if(MAIN_Options[OPT_MPUIRQ].value)
+                printf(", IRQ %d", MAIN_Options[OPT_MPUIRQ].value);
+            printf(": ");
+            MAIN_Print_Enabled_Newline(true);
+        }
     }
+    else
+        MPU401_Init(false, NULL);
 
     VIRQ_Init();
 
@@ -1431,6 +1485,13 @@ static void MAIN_Interrupt()
         MAIN_InvokeIRQ(SBEMU_GetIRQ());
         SBEMU_SetIRQTriggered(FALSE);
     }
+
+    MPU401_SetSampleRate(aui.freq_card);
+    if(MAIN_Options[OPT_MPUIRQ].value && MPU401_IRQTriggered())
+    {
+        MAIN_InvokeIRQ(MAIN_Options[OPT_MPUIRQ].value);
+    }
+
     int32_t vol;
     int32_t voicevol;
     int32_t midivol;
@@ -1474,6 +1535,8 @@ static void MAIN_Interrupt()
     //_LOG("samples:%d\n",samples);
     if(samples == 0)
         return;
+
+    MPU401_Update(samples);
 
     RESETIF();
     BOOL vmpu_active = VMPU_IsActive();
@@ -2265,20 +2328,15 @@ static void MAIN_TSR_Interrupt()
                             #endif
                         }
                         MAIN_Options[OPT_VMPU_SFBUF].value = 0;
-                        //always set
-                        MAIN_MPUIODT[0].handler = &VMPU_MPU; //330
-                        MAIN_MPUIODT[1].handler = &VMPU_MPU; //331
+                        MPU401_Init(MAIN_Options[OPT_MPUINTEL].value, VMPU_MPU);
                     }
-                    else
-                    {
-                        MAIN_MPUIODT[0].handler = &MAIN_MPU_330; //330
-                        MAIN_MPUIODT[1].handler = &MAIN_MPU_331; //331
-                    }
+                    else MPU401_Init(MAIN_Options[OPT_MPUINTEL].value, UART_MPU_IO);
 #endif
                     for(int i = 0; i < countof(MAIN_MPUIODT); ++i) MAIN_MPUIODT[i].port = MAIN_Options[OPT_MPUADDR].value+i;
                     if(MAIN_Options[OPT_RM].value) QEMM_Install_IOPortTrap(MAIN_MPUIODT, 2, &MPUIOPT);
                     if(MAIN_Options[OPT_PM].value) HDPMIPT_Install_IOPortTrap(MAIN_Options[OPT_MPUADDR].value, MAIN_Options[OPT_MPUADDR].value+1, MAIN_MPUIODT, 2, &MPUIOPT_PM);
                 }
+                else MPU401_Init(false, NULL);
 
                 QEMM_IODT* SB_Iodt = MAIN_Options[OPT_OPL].value ? MAIN_SB_IODT : MAIN_SB_IODT+4;
                 int SB_IodtCount = MAIN_Options[OPT_OPL].value ? countof(MAIN_SB_IODT) : countof(MAIN_SB_IODT)-4;
