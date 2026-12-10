@@ -232,7 +232,7 @@ uint32_t VPCSPEAKER_IOHandler(uint32_t port, uint32_t val, uint32_t out)
                 return real61;
             }
         }
-        return val; //dummy path
+        return IOTRAP_CHAIN_PREVIOUS; //dummy path
     }
 }
 

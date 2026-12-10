@@ -36,8 +36,6 @@ static BOOL MAIN_TSRed;
 #endif
 
 #define MAIN_PCM_RESAMPLE_INTERPOLATION 0 //causing slight noises, don't enable
-#define MAIN_VMPU_HDPMI_MEMFIX 1 //workaround hdpmi bug that a TSR allocated memory being treated as primary client's, also better by avoiding DPMI memory fragments
-                            //details on '_freeclientmemory' at I31MEM.ASM of HDPMI.
 #define MAIN_TSRINT_USE_SIGNATURE 1 //use signature number for tsr int instead of rm strings to avoid memory usage
 
 //we can enable IF but VIF cannot be enabled because we don't know if current vm is safe for (virtual) interrupts,
@@ -54,29 +52,9 @@ static BOOL MAIN_TSRed;
 #endif
 
 #if SBEMU_VMPU 
-
 #define VMPU_ENABLED (MAIN_Options[OPT_VMPU_VOICES].value)
-
-#if MAIN_VMPU_HDPMI_MEMFIX
-
-#define MAIN_VMPU_MEMSIZE (7*1024*1024) //OK for a 4M SF and a 6M (Yamaha XG) SF with TSF_FLOAT_LUT
-
-static void* VMPU_Mem; //pre-alloc mem. this works because free() does not return dpmi memory immediately to dpmi host.
-
-#define MAIN_VMPU_ALLOCMEM() while(!VMPU_Mem) { \
-    VMPU_Mem = malloc(MAIN_VMPU_MEMSIZE); \
-    if(!VMPU_Mem) { MAIN_CPrintf(RED, "Failed to allocate memory.\n"); exit(-1); } \
-}
-
-#define MAIN_VMPU_FREEMEM() do { \
-    if(VMPU_Mem) {free(VMPU_Mem); VMPU_Mem = NULL; } \
-} while(0)
-#endif //MAIN_VMPU_HDPMI_MEMFIX
-
 #else //SBEMU_VMPU
-
 #define VMPU_ENABLED FALSE
-
 #endif
 
 static mpxplay_audioout_info_s aui = {0};
@@ -498,8 +476,8 @@ struct MAIN_OPT
     "/MDBG", "Enable MPU-401 debugging (0 to disable, 1 or 2 to enable)", 0, 0,
 #endif
 #if SBEMU_VMPU
-    "/VMPU","Virtual MPU max voices ([32-256]. 1=64, 0=disabled)", 0, MAIN_SETCMD_BASE10 | (MAIN_VMPU_HDPMI_MEMFIX ? 0 : MAIN_SETCMD_HIDDEN), //voice num also act as a switch. 0:turn off VMPU
-    "/VMSF", "VMPU Soundfont2 file", (uintptr_t)VMPU_DEF_SF2, MAIN_SETCMD_STR | (MAIN_VMPU_HDPMI_MEMFIX ? 0 : MAIN_SETCMD_HIDDEN), //NOTE: string ptr to int conversion always safe for 32bit code
+    "/VMPU","Virtual MPU max voices ([32-256]. 1=64, 0=disabled)", 0, MAIN_SETCMD_BASE10, //voice num also act as a switch. 0:turn off VMPU
+    "/VMSF", "VMPU Soundfont2 file", (uintptr_t)VMPU_DEF_SF2, MAIN_SETCMD_STR, //NOTE: string ptr to int conversion always safe for 32bit code
     "/VMSFBF", "", 0, MAIN_SETCMD_INTRL|MAIN_SETCMD_HIDDEN,
 #endif
     "/U", "Unload " PROGNAME, 0, MAIN_SETCMD_HIDDEN,
@@ -874,10 +852,6 @@ int main(int argc, char* argv[])
     //TSR installation check: update parameter & exit if already installed
     MAIN_TSR_InstallationCheck();
 
-#if SBEMU_VMPU && MAIN_VMPU_HDPMI_MEMFIX
-    MAIN_VMPU_ALLOCMEM();
-#endif
-
     MAIN_SetBlasterEnv(MAIN_Options);
 
     if(MAIN_Options[OPT_SCLIST].value)
@@ -946,10 +920,6 @@ int main(int argc, char* argv[])
 #if SBEMU_VMPU
         if(VMPU_ENABLED)
         {
-            #if MAIN_VMPU_HDPMI_MEMFIX
-            MAIN_VMPU_FREEMEM(); //not needed because there is an init, will re-alloc if init failed.
-            #endif
-
             const char* sf = (const char*)MAIN_Options[OPT_VMPU_SF].value;
             char fullpath[_MAX_PATH];
             if( VMPU_Init(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, get_abs_path(fullpath, sizeof(fullpath), sf), &MAIN_SoundStart) )
@@ -960,9 +930,6 @@ int main(int argc, char* argv[])
             else
             {
                 MAIN_CPrintf(YELLOW, "VMPU warning: sound font file not found: %s, functions disabled.\n", fullpath);
-                #if MAIN_VMPU_HDPMI_MEMFIX
-                MAIN_VMPU_ALLOCMEM();
-                #endif
             }
             //always set
             MAIN_MPUIODT[0].handler = &VMPU_MPU; //330
@@ -1902,10 +1869,6 @@ static BOOL MAIN_TSR_Interrupt()
 #if SBEMU_VMPU
                     if(VMPU_ENABLED) //NOTE: OPT_VMPU_SF maybe not changed when changed previously but not enabled
                     {
-                        #if MAIN_VMPU_HDPMI_MEMFIX
-                        MAIN_VMPU_FREEMEM();
-                        #endif
-
                         uint32_t size = DPMI_LoadD(MAIN_Options[OPT_VMPU_SFBUF].value);
                         if(!VMPU_Reset(MAIN_Options[OPT_MPUADDR].value, &MAIN_Options[OPT_VMPU_VOICES].value, aui.freq_card, 
                             (const char*)MAIN_Options[OPT_VMPU_SF].value, MAIN_Options[OPT_VMPU_SFBUF].value+sizeof(size), size, &MAIN_SoundStart))
