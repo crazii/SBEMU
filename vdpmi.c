@@ -214,12 +214,12 @@ static BOOL VDPMI_GetPortTrap(uint16_t port, uint8_t* trapped)
     BOOL result = 0;
     __asm__ __volatile__(
     "movl $0x03, %%eax \n\t" //function no.
-    //"movzxw %3, %%edx \n\t"   //edx=port
+    //"movzxw %3, %%edx \n\t"   //dx=port
     "lcall *%2 \n\t"
     "jnc 1f \n\t"
     "xorl %%eax, %%eax \n\t"
     "jmp 2f \n\t"
-    "1: mov %%al, %1 \n\t" //eax=enabled
+    "1: mov %%al, %1 \n\t" //ax=enabled
     "movl $0x1, %%eax \n\t"
     "2: \n\t"
     :"=a"(result),"=m"(*trapped)
@@ -357,6 +357,7 @@ BOOL VDPMI_Install_IOPortTrap(SBEMU_IODT* inputp iodt, uint16_t count, SBEMU_IOP
     {
         _LOG("port: %x, h=%x\n", iodt[i].port, iodt[i].handler);
         VDPMI_IOTrapTable[iodt[i].port] = iodt[i].handler;
+        *states = 0;
         BOOL result = VDPMI_GetPortTrap(iodt[i].port, states++);
         assert(result);
         result = VDPMI_SetPortTrap(iodt[i].port, TRUE);
@@ -377,7 +378,11 @@ BOOL VDPMI_Uninstall_IOPortTrap(SBEMU_IOPT* inputp iopt)
             VDPMI_IODT_Link = link->prev;
     }
     else
+    {
+        STIL();
         return FALSE;
+    }
+    iopt->memory = 0;
     STIL();
     for(int i = 0; i < link->count; ++i)
     {
@@ -387,7 +392,6 @@ BOOL VDPMI_Uninstall_IOPortTrap(SBEMU_IOPT* inputp iopt)
     free(link->iodt);
     free(link->states);
     free(link);
-    iopt->memory = 0;
     
     if(VDPMI_IODT_header.next == NULL)
     {
