@@ -377,14 +377,16 @@ uint8_t pcibios_poweron(pci_config_s *ppkey)
             pcibios_save_config(ppkey, pci_cfg_regs, PCIe ? 4096 : 256);
             #endif
 
-            pcibios_WriteConfig_Word(ppkey, PMCSR, w&~0x3); //PowerState (1:0): 00 - D0
-            int timeout = 5;
+            pcibios_WriteConfig_Word(ppkey, PMCSR, w&(~(0x3|(1<<8)))); //PowerState (1:0): 00 - D0, set PME_En=0
+            int timeout = 10;
 
             do {
-                pds_mdelay(10); //10ms required as minimal                
+                pds_mdelay(11); //10ms required as minimal                
             } while((pcibios_ReadConfig_Word(ppkey, PMCSR)&0x03) && --timeout);
 
             if((pcibios_ReadConfig_Word(ppkey, PMCSR)&0x03)) return 0;
+
+            pcibios_WriteConfig_Word(ppkey, PMCSR, (w&~0x3)|(1<<15)); //clear PME_Status (W1C)
 
             //if(!(w&(1<<3))) //No_Soft_Reset
             {

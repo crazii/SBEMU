@@ -1471,7 +1471,7 @@ static int INTELHD_adetect(struct mpxplay_audioout_info_s *aui)
  if(pcibios_search_devices(intelhda_devices,card->pci_dev, &aui->card_subindex)!=PCI_SUCCESSFUL)
   goto err_adetect;
 
- pcibios_poweron(card->pci_dev);
+ //pcibios_poweron(card->pci_dev);
  
  card->iobase_p = card->iobase = pcibios_ReadConfig_Dword(card->pci_dev, PCIR_NAMBAR);
  if(card->iobase&0x1) // we handle memory mapping only
