@@ -1222,9 +1222,6 @@ static void MAIN_Interrupt()
     BOOL pcspeaker_active = VPCSPEAKER_IsActive();
     BOOL disney_ss_active = VDISNEY_IsActive();
 
-    if(vmpu_active || pcspeaker_active)
-        FPUSS_INT();
-
     int dma = (SBEMU_GetBits() <= 8 || MAIN_Options[OPT_TYPE].value < 6) ? SBEMU_GetDMA() : SBEMU_GetHDMA();
     VDMA_InitIRQ(dma);
     BOOL digital = SBEMU_HasStarted() && VDMA_IsEnabled(dma);
@@ -1506,9 +1503,6 @@ static void MAIN_Interrupt()
     aui.pcm_sample = MAIN_PCM;
     AU_writedata(&aui);
     //_LOG("MAIN INT END\n");
-
-    if(vmpu_active || pcspeaker_active)
-        FPUSR_INT();
 }
 
 void MAIN_TSR_InstallationCheck()
@@ -1944,7 +1938,7 @@ static BOOL MAIN_TSR_Interrupt()
             );
 
             STIL();
-            exit(0); //calls pm int2f 4ch and will be handled
+            exit(0); //calls pm int21h 4ch and will be handled by vdpmi
         }
     }//switch
     return FALSE;
