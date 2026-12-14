@@ -46,8 +46,10 @@ static int ich_irq_cnt = 0;
 // https://www.analog.com/media/en/technical-documentation/data-sheets/AD1980.pdf
 #define AC97_VENDOR_ID1_AD 0x4144 /* 'A' 'D' */
 #define AC97_VENDOR_ID2_AD1980 0x5370 /* 'S' + 0x70 for AD1980 */
+#define AC97_VENDOR_ID2_AD1888 0x5368
 #define AC97_AD_MISC 0x76    /* Misc Control Bits */
 #define AC97_AD_MISC_AC97NC 0x4000 /* AC'97 No Compatibility Mode (aka ADI compatibility mode) */
+#define AC97_AD_MISC_MSPLT 0x2000 //Mute Split bit
 #define AC97_AD_MISC_HPSEL 0x0400 /* Headphone Amplifier Input Select */
 #define AC97_AD_MISC_LOSEL 0x0020 /* LINE_OUT Amplifiers Input Select */
 
@@ -413,8 +415,8 @@ static void snd_intel_prepare_playback(struct intel_card_s *card,struct mpxplay_
  // https://www.analog.com/media/en/technical-documentation/data-sheets/AD1980.pdf
  // https://cgit.freebsd.org/src/tree/sys/dev/sound/pcm/ac97_patch.c#n49
  // https://github.com/torvalds/linux/blob/master/sound/soc/codecs/ad1980.c#L133
- if (vendor_id1 == AC97_VENDOR_ID1_AD && vendor_id2 == AC97_VENDOR_ID2_AD1980) {
-     snd_intel_codec_write(card, AC97_AD_MISC, AC97_AD_MISC_AC97NC | AC97_AD_MISC_HPSEL | AC97_AD_MISC_LOSEL);
+ if (vendor_id1 == AC97_VENDOR_ID1_AD && (vendor_id2 == AC97_VENDOR_ID2_AD1980 || vendor_id2 == AC97_VENDOR_ID2_AD1888)) {
+     snd_intel_codec_write(card, AC97_AD_MISC, AC97_AD_MISC_AC97NC | AC97_AD_MISC_HPSEL | AC97_AD_MISC_LOSEL | AC97_AD_MISC_MSPLT);
  }
 
  //set analog ac97 freq
