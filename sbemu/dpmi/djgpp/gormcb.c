@@ -80,7 +80,7 @@ static unsigned char wrapper_retf[] = {
 };
 
 static unsigned char wrapper_iret[] = {
-#if 1
+#if 0
   /* This overwrote the FLAGS in the real-mode call structure with
      their original value, thus making it impossible for the user's
      RMCB to change FLAGS (e.g., to set/reset the carry bit).  */
