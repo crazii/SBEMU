@@ -156,11 +156,26 @@ uint16_t QEMM_GetVersion(void)
         r.w.sp = 0; r.w.ss = 0;
         r.w.cs = 0x40;
         r.w.ip = 0xd0;
-        if( DPMI_CallRealModeRETF(&r) != 0 || (r.w.ax & 0xff))
+        if(DPMI_CallRealModeRETF(&r) == 0 || !(r.w.ax & 0xff))
+        {
+            r.w.ip = r.w.di;
+            r.w.cs = r.w.es;
+        }
+        else
+            r.w.ip = r.w.cs = 0;
+    }
+    
+    if(!r.w.cs && !r.w.ip) //check QPI for VDPMI. This is used for VDPMI + HDPMI + SBEMU combination (with /DPMI=0 for VDPMI)
+    {
+        r.w.ax = 0x3F00; //ah=3F
+        r.w.cx = 0x5145;
+        r.w.dx = 0x4D4D;
+        if(DPMI_CallRealModeINT(0x67, &r) != 0 || r.h.ah != 0)
             return 0;
         r.w.ip = r.w.di;
         r.w.cs = r.w.es;
     }
+
     r.h.ah = 0x03;
     QEMM_EntryIP = r.w.ip;
     QEMM_EntryCS = r.w.cs;
