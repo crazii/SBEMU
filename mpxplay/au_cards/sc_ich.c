@@ -49,7 +49,7 @@ static int ich_irq_cnt = 0;
 #define AC97_VENDOR_ID2_AD1888 0x5368
 #define AC97_AD_MISC 0x76    /* Misc Control Bits */
 #define AC97_AD_MISC_AC97NC 0x4000 /* AC'97 No Compatibility Mode (aka ADI compatibility mode) */
-#define AC97_AD_MISC_MSPLT 0x2000 //Mute Split bit
+#define AC97_AD_MISC_MSPLT 0x2000 //Mute Split bit: mute channels separately
 #define AC97_AD_MISC_HPSEL 0x0400 /* Headphone Amplifier Input Select */
 #define AC97_AD_MISC_LOSEL 0x0020 /* LINE_OUT Amplifiers Input Select */
 
@@ -109,6 +109,7 @@ typedef struct intel_card_s
  unsigned int    irq;
  unsigned char   device_type;
  unsigned char   use_mmio:1;
+ unsigned char   volume_remap : 1; //ADxxxx: remap AC97_MASTER_VOL_STEREO to AC97_HEADPHONE_VOL for AC97_AD_MISC_AC97NC 
  struct pci_config_s  *pci_dev;
 
  cardmem_t *dm;
@@ -417,6 +418,7 @@ static void snd_intel_prepare_playback(struct intel_card_s *card,struct mpxplay_
  // https://github.com/torvalds/linux/blob/master/sound/soc/codecs/ad1980.c#L133
  if (vendor_id1 == AC97_VENDOR_ID1_AD && (vendor_id2 == AC97_VENDOR_ID2_AD1980 || vendor_id2 == AC97_VENDOR_ID2_AD1888) ) {
      snd_intel_codec_write(card, AC97_AD_MISC, AC97_AD_MISC_AC97NC | AC97_AD_MISC_HPSEL | AC97_AD_MISC_LOSEL);
+     card->volume_remap = 1; //needed for AC97_AD_MISC_AC97NC
  }
 
  //set analog ac97 freq
@@ -804,6 +806,7 @@ static void INTELICH_writeMIXER(struct mpxplay_audioout_info_s *aui,unsigned lon
 {
  struct intel_card_s *card=aui->card_private_data;
  mpxplay_debugf(ICH_DEBUG_OUTPUT,"writeMIXER %X %X", reg, val);
+ if(card->volume_remap && reg == AC97_MASTER_VOL_STEREO) reg = AC97_HEADPHONE_VOL;
  snd_intel_codec_write(card,reg,val);
 }
 
@@ -811,6 +814,7 @@ static unsigned long INTELICH_readMIXER(struct mpxplay_audioout_info_s *aui,unsi
 {
  struct intel_card_s *card=aui->card_private_data;
  mpxplay_debugf(ICH_DEBUG_OUTPUT,"readMIXER %X", reg);
+ if(card->volume_remap && reg == AC97_MASTER_VOL_STEREO) reg = AC97_HEADPHONE_VOL;
  return snd_intel_codec_read(card,reg);
 }
 
