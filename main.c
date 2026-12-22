@@ -1153,6 +1153,7 @@ static void MAIN_EventHandler(int evt)
         aui.card_select_config = MAIN_Options[OPT_OUTPUT].value;
         aui.card_select_index =  MAIN_Options[OPT_SC].value;
         aui.card_controlbits |= AUINFOS_CARDCNTRLBIT_SILENT; //don't print anything in interrupt
+        SETIF(); //full reinit needs interrupt enabled for some cards
         AU_init(&aui, &fm_aui, &mpu401_aui);
         AU_ini_interrupts(&aui);
         AU_setmixer_init(&aui);
@@ -1162,6 +1163,7 @@ static void MAIN_EventHandler(int evt)
         mpxplay_audio_decoder_info_s adi = {NULL, 0, 1, samplerate, SBEMU_CHANNELS, SBEMU_CHANNELS, NULL, SBEMU_BITS, SBEMU_BITS/8, 0};
         AU_setrate(&aui, &adi);
         AU_setmixer_one(&aui, AU_MIXCHAN_MASTER, MIXER_SETMODE_ABSOLUTE, MAIN_Options[OPT_VOL].value);
+        RESETIF();
         FPUSR_INT();
     }
 }
