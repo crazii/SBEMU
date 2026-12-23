@@ -92,6 +92,7 @@ ALLEGRO_SRC := drivers/maestro3/maestro3.c \
 	       mpxplay/au_cards/sc_allegro.c \
 
 SBEMU_SRC := sbemu/dbopl.cpp \
+	     sbemu/mpu401.c \
 	     sbemu/opl3emu.cpp \
 	     sbemu/pic.c \
 	     sbemu/sbemu.c \
