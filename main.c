@@ -1153,7 +1153,7 @@ static void MAIN_EventHandler(int evt)
         aui.card_select_config = MAIN_Options[OPT_OUTPUT].value;
         aui.card_select_index =  MAIN_Options[OPT_SC].value;
         aui.card_controlbits |= AUINFOS_CARDCNTRLBIT_SILENT; //don't print anything in interrupt
-        SETIF(); //full reinit needs interrupt enabled for some cards
+        SETIF(); //full reinit needs interrupt enabled for some cards, especially timing functions that uses IRQ0
         AU_init(&aui, &fm_aui, &mpu401_aui);
         AU_ini_interrupts(&aui);
         AU_setmixer_init(&aui);
