@@ -21,6 +21,23 @@ grep -q "857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b  FD14-
 echo "857dcd2ebf9d3d094320154db5fb5b830acba6fb98f981a95a0ca7ab3350338b  FD14-LiteUSB.zip" | shasum -a 256 --check
 unzip FD14-LiteUSB.zip
 rm FD14-LiteUSB.zip
+# the 32 MB filesystem can't just be stretched:
+# make a new 240 MB volume instead (should fit all "256 MB" drives)
+# keep the original image's geometry (16 heads, 63 sectors)
+truncate -s $((465*16*63*512)) tmp.img
+dd if=FD14LITE.img of=tmp.img bs=446 count=1 conv=notrunc
+echo 'start=63, type=6, bootable' | sfdisk tmp.img
+mkfs.fat -F 16 -g 16/63 -h 63 -n FD14-LITE --offset 63 tmp.img
+# sfdisk assumes 255 heads, so fix the partition's end CHS (464/15/63)
+printf '\x0f\x7f\xd0' | dd of=tmp.img bs=1 seek=451 conv=notrunc
+# FreeDOS boot code, keeping the new BPB (bytes 11-61)
+dd if=FD14LITE.img of=tmp.img bs=1 skip=$((63*512)) seek=$((63*512)) count=11 conv=notrunc
+dd if=FD14LITE.img of=tmp.img bs=1 skip=$((63*512+62)) seek=$((63*512+62)) count=450 conv=notrunc
+mkdir freedos_files
+mcopy -s -m -i FD14LITE.img@@$((63*512)) '::*' freedos_files
+mcopy -s -m -i tmp.img@@$((63*512)) freedos_files/* ::
+rm -r freedos_files
+mv tmp.img FD14LITE.img
 wget https://github.com/Baron-von-Riedesel/Jemm/releases/download/v5.84/JemmB_v584.zip
 echo "80bee162c9574066112a3204af6f72666428f7c139836f4418d92aae7bfb5056  JemmB_v584.zip" | shasum -a 256 --check
 wget https://github.com/crazii/HX/releases/download/v0.1-beta4fix2/HDPMI32i.zip
