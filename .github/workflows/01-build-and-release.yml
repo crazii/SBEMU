@@ -45,6 +45,7 @@ jobs:
           cat $GITHUB_WORKSPACE/CHANGELOG.md $GITHUB_WORKSPACE/src/user_instructions.md > $GITHUB_WORKSPACE/RELEASE_NOTES.md
       - name: Build FreeDOS SBEMU USB image and ZIP file
         run: |
+          sudo apt-get update && sudo apt-get install -y mtools
           shellcheck $GITHUB_WORKSPACE/src/scripts/build-release-artifacts.sh
           $GITHUB_WORKSPACE/src/scripts/build-release-artifacts.sh $GITHUB_WORKSPACE/src/output/sbemu.exe $GITHUB_WORKSPACE/RELEASE_NOTES.md $GITHUB_WORKSPACE/
       - name: Generate release tag
